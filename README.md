@@ -1,42 +1,46 @@
-# Beaconfall Atlas — every beacon you relight raises a sunken road: 9 districts, 27 landmarks, 18 beacons, 54 errands, 4 ways to travel
+# CREASEBOUND — fold the paper continent so far cities touch: 12 paper districts, 36 landmarks, 24 crease gates, 72 deliveries, 4 ways to travel
 
 [![make.fun · best-open-world-game-20261224-0000](https://make.fun/badge/best-open-world-game-20261224-0000.svg)](https://make.fun/bounty/best-open-world-game-20261224-0000?utm_source=github&utm_medium=readme&utm_campaign=best-open-world-game-20261224-0000)
 [![rank](https://make.fun/badge/best-open-world-game-20261224-0000/Cm11w/best-open-world-game-20261224-0000/rank.svg)](https://make.fun/bounty/best-open-world-game-20261224-0000/leaderboard?utm_source=github&utm_medium=readme&utm_campaign=best-open-world-game-20261224-0000)
 [![reward](https://make.fun/badge/best-open-world-game-20261224-0000/Cm11w/best-open-world-game-20261224-0000/reward.svg)](https://make.fun/bounty/best-open-world-game-20261224-0000?utm_source=github&utm_medium=readme&utm_campaign=best-open-world-game-20261224-0000)
 
-An isometric open-world atlas that runs offline in a desktop browser from
+An open-world paper continent that runs offline in a desktop browser from
 static files — no build step, no network request, no external assets. Every
-sprite, sound and tile is drawn or synthesised by the game's own code.
+sprite, sound and sheet of paper is drawn or synthesised by the game's own
+code.
 
-The lakes and rivers of the atlas drowned its old roads. Eighteen beacons
-still stand on the shores, and each one guards a sunken road: **relight a
-beacon and its road rises out of the water, tile by tile, foam and all**,
-opening a dry crossing that shortens every errand across the map. Four
-beacons already burn when you arrive, so the first lake you meet already has
-a raised road across it — the other fourteen are yours to wake.
+The continent is one great sheet of pop-up paper, and its far cities are a
+long walk apart — until you fold it. **Press F at a crease gate and its two
+districts fold together until they touch**: the lifted flap carries its
+little pop-up city across the sheet, a red crease line joins gate to gate,
+and stepping through (E) crosses the continent in one stride. But paper
+keeps its bargains: **every fold seals one ordinary road shut** behind a red
+stitched wall, so each shortcut is a real trade-off the route planner
+recomputes around.
 
 ## The world
 
-- **9 districts** in a 3×3 atlas, each its own biome: Snowcap, Pinewood,
-  Basalt Reach, Sunstep Terraces, Bellflower Meadow, Pear Orchard,
-  Reedlight Marsh, Gullwing Harbor and Ember Dunes.
-- **27 named landmarks**, three per district — the Windmill of Low Clouds,
-  the Giant Storytree, the Beaconfall Lighthouse, the Frog King Statue, the
-  Sailcart Depot and 22 more, each drawn as its own building.
-- **18 beacons**, two per district, each owning one sunken road across a
-  lake, river, marsh pool, oasis or the harbour bay.
-- **54 errands** — parcels, letters, herbs, photographs, tools, seeds,
-  medicine, atlas pages and honey cakes, carried between landmarks for
-  coins and stamps.
-- **4 ways to travel**: on foot (Shift to run, stamina permitting), by
-  bicycle (fast on roads, bell included), by boat (water only, including
-  over still-sunken roads) and by sail-cart (fastest on roads and flats).
-  Vehicles wait in the world where you leave them.
-- A living atlas: villagers stroll their districts, sheep graze, deer watch
-  from the pinewood, gulls circle the harbour, a full day–dusk–night cycle
-  turns the sky and makes lit beacons throw light columns, and rain and sea
-  fog roll through. Procedural WebAudio adds footsteps, splashes, a bicycle
-  bell, the beacon chord and wind ambience. Progress saves locally.
+- **12 paper districts** in a 4×3 sheet, each its own coloured paper:
+  Mustard Fields, Rust Roofs, Teal Ink Flats, Plum Press, Sage Postcards,
+  Cream Envelope, Coral Origami, Slate Graph, Olive Margin, Rose Carbon,
+  Indigo Stamp and Amber Ledger — ink contours, graph ruling, folded corners
+  and pop-up houses on every sheet.
+- **36 named landmarks**, three per district — the Giant Pencil, Stamp Arch,
+  Inkwell Dome, Scissor Gate, Ruler Bridge, Envelope Hall, Compass Rose
+  Plaza, Thread Spool Tower and 28 more, each drawn as its own pop-up card.
+- **24 crease gates** in 12 fold pairs. Folding rewrites the route graph:
+  a fold edge makes far districts adjacent (a 5-step trek becomes 0.35),
+  while its sealed trade-off edge disappears and blocks ground travel.
+- **72 deliveries** — wax-sealed letters, ink bottles, stamp albums, paper
+  kites and more, carried landmark to landmark for stamps, with a bonus for
+  every fold you actually use on the way.
+- **4 ways to travel**: on foot (red scarf flying), by paper crane glider
+  (soars over sealed creases), by ink cart (fast, splashing ink) and by
+  compass wheel (needle hunting north). Vehicles wait where you leave them.
+- A living sheet: NPC couriers stroll between landmarks, pigeons circle with
+  tiny letters under their wings, a paper day cycle turns morning gold to
+  dusk amber to indigo night, and procedural WebAudio rustles, whooshes and
+  chimes. Progress saves locally.
 
 ## How to play
 
@@ -48,53 +52,46 @@ node serve.ts        # then open http://localhost:8080
 
 | Input | Action |
 | --- | --- |
-| WASD / arrow keys | Move (screen-relative) |
-| Shift | Run (drains stamina) |
-| Mouse click | Set a route — dashed on the world and the minimap; click a landmark or beacon to target it |
+| WASD / arrow keys | Move |
+| Mouse click | Set a route — dotted on the world and the minimap |
 | Mouse wheel | Zoom the camera |
-| E | Relight a beacon, complete an errand, inspect a landmark, talk |
-| F | Mount / leave a bicycle, boat or sail-cart |
-| B | Ring the bicycle bell |
-| M | Full atlas map (click it to route) |
-| Tab | Errand journal |
-| P | Pause |
-| Esc | Close overlay / unpause |
+| F | Fold / unfold at a crease gate |
+| E | Step through a touching gate, collect or deliver a parcel, inspect |
+| 1 / 2 / 3 / 4 | Travel: foot, paper crane glider, ink cart, compass wheel |
+| M | Full paper map (all districts, creases, route, legend) |
+| Esc | Close the map |
 
-Routes are priced by travel mode: feet and wheels prefer roads and raised
-sunken roads, boats stay on the water. When no dry route exists the game
-tells you why — that lake is waiting for its beacon, or for a boat.
+The minimap and task card are always on screen: the dotted route is planned
+by Dijkstra over the district graph and **recomputed after every fold**, so
+you watch a cross-continent delivery collapse into one crease-step — or
+detour around the road your fold just sealed.
 
 Screenshot setups are deterministic: `?shot=cover`, `?shot=map`,
-`?shot=vehicle` and `?shot=beacon` (see `shots.json`).
+`?shot=travel` and `?shot=fold` (see `shots.json`).
 
 ## Structure
 
 One job per file, so the outline reads like the game:
 
-- `game/index.html` — the page, canvas and letterboxing.
-- `game/src/config.js` — sizes, speeds, palette, the mechanic sentence.
-- `game/src/random.js` — seeded randomness and value noise.
-- `game/src/districts.js` — the 9 biomes and their colours.
-- `game/src/landmarks.js` — the 27 landmarks and 18 beacons with their roads.
-- `game/src/world.js` — terrain, water, roads, sunken roads, props, passability.
-- `game/src/pathfind.js` — A* routes priced by travel mode.
-- `game/src/quests.js` — the 54 errands.
-- `game/src/player.js` — the courier: stamina and route following.
-- `game/src/vehicles.js` — bicycle, boat and sail-cart rules.
-- `game/src/npcs.js` — villagers and animals.
-- `game/src/input.js` — keyboard and mouse.
-- `game/src/render-terrain.js` — sky, horizon, isometric terrain, route line.
-- `game/src/render-sprites.js` — landmarks, beacons, vehicles, people, animals.
-- `game/src/hud.js` — title strip, errand card, minimap, compass, progress.
-- `game/src/map.js` — full atlas map and errand journal.
-- `game/src/audio.js` — procedural WebAudio.
-- `game/src/shots.js` — deterministic screenshot setups.
-- `game/src/main.js` — state, game loop, interactions, saving.
+- `game/index.html` — the page and canvas.
+- `game/src/districts.js` — the 12 paper districts and sheet geometry.
+- `game/src/landmarks.js` — the 36 named pop-up landmarks.
+- `game/src/folds.js` — 12 fold pairs, 24 crease gates, sealed trade-offs, graph.
+- `game/src/route.js` — Dijkstra route planner that recomputes after folds.
+- `game/src/deliveries.js` — the 72 deterministic deliveries and fold bonus.
+- `game/src/travel.js` — the 4 ways to travel.
+- `game/src/render-paper.js` — district sheets, roads, houses, creases, fold flap.
+- `game/src/render-sprites.js` — landmark kinds, courier, crane, cart, wheel, pigeons.
+- `game/src/hud.js` — title strip, task card, minimap, travel pills, purse.
+- `game/src/labels.js` — priority name pills, culled under HUD and flap.
+- `game/src/map.js` — the full paper map with legend.
+- `game/src/audio.js` — procedural WebAudio paper sounds.
+- `game/src/main.js` — state, input, game loop, interactions, saving, shots.
 - `main.ts` — hands the entry in: copies `game/` and `screenshots/` to the
   output and writes `dossier.json` with the vendored make.fun library.
 - `serve.ts` — a tiny static server for local play.
-- `tests/beaconfall.test.mjs` — node tests (`node --test tests/`): world
-  counts, sunken-road raising, pathfinding, vehicles and errands.
+- `tests/creasebound.test.mjs` — node tests (`node --test tests/*.test.mjs`):
+  counts, fold adjacency, sealed trade-off, route shortening, deliveries.
 - `vendor/makefun-game.ts` — the make.fun kit library, unchanged.
 
 ## License
