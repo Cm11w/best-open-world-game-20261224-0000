@@ -1,303 +1,239 @@
-// Heads-up display: title strip with the mechanic and counts, the active
-// errand card, minimap with route and markers, compass, progress panel,
-// travel mode, stamina, context prompt, toasts and the pause overlay.
+// Heads-up display: title strip with the mechanic and the counts, the
+// delivery task card, the always-on paper minimap with route and creases,
+// travel-mode pills, purse, banner and context prompt.
+import { DISTRICTS, WORLD_W, WORLD_H, districtAt } from './districts.js';
+import { LANDMARKS } from './landmarks.js';
+import { FOLD_PAIRS, GATES } from './folds.js';
+import { TRAVEL_MODES } from './travel.js';
+import { INK, roundedRect } from './render-paper.js';
 
-import { COUNTS, FONT, MECHANIC, PALETTE, TILE_KIND, TITLE, VIEW, clamp, formatDistance } from './config.js';
-import { DISTRICTS } from './districts.js';
-import { BEACONS, LANDMARKS } from './landmarks.js';
-import { modeLabel } from './vehicles.js';
+export const VIEW_W = 1280;
+export const VIEW_H = 800;
 
-export function panel(ctx, x, y, w, h, radius = 12) {
-  ctx.fillStyle = PALETTE.panel;
-  ctx.beginPath();
-  ctx.roundRect(x, y, w, h, radius);
+function pill(ctx, x, y, w, h, fill, strokeWidth = 2.5) {
+  ctx.fillStyle = fill;
+  roundedRect(ctx, x, y, w, h, 11);
   ctx.fill();
-  ctx.strokeStyle = PALETTE.panelEdge;
-  ctx.lineWidth = 1.6;
+  ctx.strokeStyle = INK;
+  ctx.lineWidth = strokeWidth;
   ctx.stroke();
 }
 
-export function text(ctx, value, x, y, size, colour = PALETTE.paper, weight = 700, align = 'left') {
-  ctx.font = `${weight} ${size}px ${FONT}`;
-  ctx.fillStyle = colour;
-  ctx.textAlign = align;
+export function drawTitleStrip(ctx) {
+  ctx.fillStyle = '#2b2118';
+  ctx.fillRect(0, 0, VIEW_W, 68);
+  ctx.fillStyle = '#c0392b';
+  ctx.fillRect(0, 68, VIEW_W, 5);
   ctx.textBaseline = 'middle';
-  ctx.fillText(value, x, y);
+  ctx.textAlign = 'left';
+  ctx.fillStyle = '#fff6e0';
+  ctx.font = '900 37px Georgia, serif';
+  ctx.fillText('CREASEBOUND', 22, 36);
+  ctx.fillStyle = '#f2c230';
+  ctx.font = 'italic 700 19px Georgia, serif';
+  ctx.fillText('Fold the paper continent so far cities touch', 322, 27);
+  ctx.fillStyle = '#e8dcc0';
+  ctx.font = '700 15.5px Georgia, serif';
+  ctx.fillText('Press F at a crease gate: two far districts fold together, one road seals shut', 322, 52);
+  ctx.textAlign = 'right';
+  ctx.fillStyle = '#fff6e0';
+  ctx.font = '800 17px Georgia, serif';
+  ctx.fillText('12 districts · 36 landmarks · 24 crease gates', VIEW_W - 20, 26);
+  ctx.fillStyle = '#f2c230';
+  ctx.fillText('72 deliveries · 4 ways to travel', VIEW_W - 20, 52);
+}
+
+export function drawTaskCard(ctx, state) {
+  const d = state.delivery;
+  const from = LANDMARKS[d.from];
+  const to = LANDMARKS[d.to];
+  const x = 16, y = 88, w = 322, h = 132;
+  pill(ctx, x, y, w, h, 'rgba(255,248,228,0.97)');
+  ctx.fillStyle = '#c0392b';
+  roundedRect(ctx, x, y, w, 34, 11); ctx.fill();
+  ctx.fillRect(x, y + 22, w, 12);
+  ctx.fillStyle = '#fff6e0';
+  ctx.font = '900 17px Georgia, serif';
+  ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
+  ctx.fillText('✉ DELIVERY ' + (state.done + 1) + ' OF 72', x + 14, y + 18);
+  ctx.textAlign = 'right';
+  ctx.fillText(d.baseReward + ' stamps', x + w - 14, y + 18);
+  ctx.textAlign = 'left';
+  ctx.fillStyle = INK;
+  ctx.font = '800 18px Georgia, serif';
+  const stage = state.stage === 'pickup' ? 'Collect the ' : 'Deliver the ';
+  ctx.fillText(stage + d.parcel, x + 14, y + 56);
+  ctx.font = '700 15.5px Georgia, serif';
+  ctx.fillStyle = '#5a4632';
+  ctx.fillText(from.name + '  →  ' + to.name, x + 14, y + 82);
+  ctx.fillStyle = state.routeUsesFold ? '#c0392b' : '#2e6f6a';
+  ctx.font = '800 15px Georgia, serif';
+  const hint = state.routeUsesFold
+    ? 'Fold route — bonus stamps! (' + state.routeCost.toFixed(1) + ' steps)'
+    : 'Route ' + state.routeCost.toFixed(1) + ' steps · fold to shorten';
+  ctx.fillText(hint, x + 14, y + 108);
+}
+
+export function drawMinimap(ctx, state) {
+  const w = 304, h = 210, x = VIEW_W - w - 16, y = 88;
+  pill(ctx, x, y, w, h, 'rgba(255,248,228,0.97)');
+  ctx.fillStyle = INK;
+  ctx.font = '900 15px Georgia, serif';
+  ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
+  ctx.fillText('PAPER MAP', x + 12, y + 17);
+  ctx.textAlign = 'right';
+  ctx.fillStyle = '#c0392b';
+  ctx.fillText('M = full map', x + w - 12, y + 17);
+  const mx = x + 12, my = y + 32, mw = w - 24, mh = h - 46;
+  const sx = mw / WORLD_W, sy = mh / WORLD_H;
+  for (const d of DISTRICTS) {
+    const cx = mx + (d.id % 4) * (mw / 4);
+    const cy = my + Math.floor(d.id / 4) * (mh / 3);
+    ctx.fillStyle = d.paper;
+    ctx.fillRect(cx + 1, cy + 1, mw / 4 - 2, mh / 3 - 2);
+    ctx.strokeStyle = 'rgba(43,33,24,0.5)';
+    ctx.lineWidth = 1.2;
+    ctx.strokeRect(cx + 1, cy + 1, mw / 4 - 2, mh / 3 - 2);
+    ctx.fillStyle = d.ink;
+    ctx.font = '800 9.5px Georgia, serif';
+    ctx.textAlign = 'center';
+    const words = d.name.split(' ');
+    ctx.fillText(words[0], cx + mw / 8, cy + 11);
+    if (words[1]) ctx.fillText(words.slice(1).join(' '), cx + mw / 8, cy + 22);
+  }
+  // Crease lines: faint for every pair, bold red where folded.
+  for (const pair of FOLD_PAIRS) {
+    const ga = GATES.find((g) => g.pair === pair.id && g.district === pair.a);
+    const gb = GATES.find((g) => g.pair === pair.id && g.district === pair.b);
+    const folded = state.folded.has(pair.id);
+    ctx.strokeStyle = folded ? '#c0392b' : 'rgba(192,57,43,0.28)';
+    ctx.lineWidth = folded ? 3 : 1.4;
+    ctx.setLineDash([5, 4]);
+    ctx.beginPath();
+    ctx.moveTo(mx + ga.x * sx, my + ga.y * sy);
+    ctx.lineTo(mx + gb.x * sx, my + gb.y * sy);
+    ctx.stroke();
+  }
+  ctx.setLineDash([]);
+  // Route dots.
+  const pts = [{ x: state.player.x, y: state.player.y }, ...state.route.points];
+  ctx.strokeStyle = '#1d4e89';
+  ctx.lineWidth = 3.4;
+  ctx.setLineDash([1, 7]);
+  ctx.lineCap = 'round';
+  ctx.beginPath();
+  pts.forEach((p, i) => {
+    const px = mx + p.x * sx, py = my + p.y * sy;
+    if (i === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+  });
+  ctx.stroke();
+  ctx.setLineDash([]);
+  // Target star and player dot.
+  const target = state.objective;
+  ctx.fillStyle = '#c0392b';
+  ctx.font = '900 19px Georgia, serif';
+  ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  ctx.fillText('★', mx + target.x * sx, my + target.y * sy);
+  ctx.fillStyle = '#fffdf4';
+  ctx.beginPath(); ctx.arc(mx + state.player.x * sx, my + state.player.y * sy, 7, 0, Math.PI * 2); ctx.fill();
+  ctx.strokeStyle = INK; ctx.lineWidth = 2.4; ctx.stroke();
+  ctx.fillStyle = '#c0392b';
+  ctx.beginPath(); ctx.arc(mx + state.player.x * sx, my + state.player.y * sy, 3.4, 0, Math.PI * 2); ctx.fill();
+}
+
+export function drawBottomBar(ctx, state) {
+  const y = VIEW_H - 54;
+  ctx.fillStyle = 'rgba(43,33,24,0.94)';
+  ctx.fillRect(0, y, VIEW_W, 54);
+  ctx.fillStyle = '#c0392b';
+  ctx.fillRect(0, y, VIEW_W, 4);
+  ctx.textBaseline = 'middle';
+  ctx.textAlign = 'left';
+  ctx.fillStyle = '#e8dcc0';
+  ctx.font = '700 15px Georgia, serif';
+  ctx.fillText('WASD move · click route · E use · F fold · M map', 18, y + 29);
+  // Travel pills.
+  let px = 468;
+  for (const mode of TRAVEL_MODES) {
+    const active = state.mode === mode.id;
+    const label = mode.key + ' ' + mode.name.replace('Paper crane glider', 'Crane').replace('On foot', 'Foot');
+    ctx.font = '800 15px Georgia, serif';
+    const w = ctx.measureText(label).width + 24;
+    pill(ctx, px, y + 11, w, 33, active ? '#f2c230' : 'rgba(255,248,228,0.16)', 2);
+    ctx.fillStyle = active ? INK : '#e8dcc0';
+    ctx.textAlign = 'center';
+    ctx.fillText(label, px + w / 2, y + 28);
+    px += w + 9;
+  }
+  ctx.textAlign = 'right';
+  ctx.fillStyle = '#fff6e0';
+  ctx.font = '900 17px Georgia, serif';
+  const district = DISTRICTS[districtAt(state.player.x, state.player.y)].name;
+  ctx.fillText('✉ ' + state.purse + ' stamps · ' + state.done + ' delivered · ' + state.foldCount + ' folds', VIEW_W - 18, y + 20);
+  ctx.fillStyle = '#f2c230';
+  ctx.font = '700 14px Georgia, serif';
+  ctx.fillText(district + ' · ' + state.dayLabel, VIEW_W - 18, y + 41);
+}
+
+export function drawBanner(ctx, state) {
+  if (!state.banner || state.time > state.bannerUntil) return;
+  let fontSize = 24;
+  ctx.font = '900 ' + fontSize + 'px Georgia, serif';
+  while (ctx.measureText(state.banner).width > 560 && fontSize > 15) {
+    fontSize -= 1;
+    ctx.font = '900 ' + fontSize + 'px Georgia, serif';
+  }
+  const w = Math.min(612, ctx.measureText(state.banner).width + 52);
+  const x = (VIEW_W - w) / 2, y = 92;
+  pill(ctx, x, y, w, 52, 'rgba(192,57,43,0.97)', 3);
+  ctx.fillStyle = '#fff6e0';
+  ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  ctx.fillText(state.banner, VIEW_W / 2, y + 27);
+}
+
+export function drawPrompt(ctx, state) {
+  if (!state.prompt) return;
+  ctx.font = '800 18px Georgia, serif';
+  const w = ctx.measureText(state.prompt).width + 44;
+  const x = (VIEW_W - w) / 2, y = VIEW_H - 116;
+  pill(ctx, x, y, w, 44, 'rgba(255,248,228,0.97)', 3);
+  ctx.fillStyle = INK;
+  ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  ctx.fillText(state.prompt, VIEW_W / 2, y + 23);
+}
+
+// Screen-space rects the HUD will cover, so world labels can be culled
+// instead of sliding underneath the task card, minimap, banner or prompt.
+export function hudOccluders(ctx, state) {
+  const rects = [
+    { x: 0, y: 0, w: VIEW_W, h: 76 },          // title strip
+    { x: 10, y: 82, w: 334, h: 144 },          // task card
+    { x: VIEW_W - 326, y: 82, w: 316, h: 222 }, // minimap
+    { x: 0, y: VIEW_H - 58, w: VIEW_W, h: 58 }, // bottom bar
+  ];
+  if (state.banner && state.time <= state.bannerUntil) {
+    let fontSize = 24;
+    ctx.font = '900 ' + fontSize + 'px Georgia, serif';
+    while (ctx.measureText(state.banner).width > 560 && fontSize > 15) {
+      fontSize -= 1;
+      ctx.font = '900 ' + fontSize + 'px Georgia, serif';
+    }
+    const w = Math.min(612, ctx.measureText(state.banner).width + 52);
+    rects.push({ x: (VIEW_W - w) / 2, y: 88, w, h: 60 });
+  }
+  if (state.prompt) {
+    ctx.font = '800 18px Georgia, serif';
+    const w = ctx.measureText(state.prompt).width + 44;
+    rects.push({ x: (VIEW_W - w) / 2, y: VIEW_H - 120, w, h: 52 });
+  }
+  return rects;
 }
 
 export function drawHud(ctx, state) {
-  drawTitleStrip(ctx, state);
+  drawTitleStrip(ctx);
   drawTaskCard(ctx, state);
-  drawMinimap(ctx, state, VIEW.width - 238, 66, 222, 222);
-  drawProgress(ctx, state);
-  drawCompass(ctx, state);
+  drawMinimap(ctx, state);
+  drawBanner(ctx, state);
+  drawPrompt(ctx, state);
   drawBottomBar(ctx, state);
-  if (state.toast && state.time < state.toast.until) drawToast(ctx, state);
-  if (state.banner && state.time < state.banner.until) drawBanner(ctx, state);
-  if (state.paused) drawPause(ctx);
-}
-
-export function coinsLabel(count) {
-  return `${count} coin${count === 1 ? '' : 's'}`;
-}
-
-export function stampsLabel(count) {
-  return `${count} stamp${count === 1 ? '' : 's'}`;
-}
-
-export function drawTitleStrip(ctx, state) {
-  ctx.fillStyle = 'rgba(14,24,36,0.92)';
-  ctx.fillRect(0, 0, VIEW.width, 56);
-  ctx.fillStyle = PALETTE.gold;
-  ctx.fillRect(0, 56, VIEW.width, 3);
-  text(ctx, `🔥 ${TITLE}`, 16, 29, 25, '#ffd98a', 900);
-  const titleWidth = ctx.measureText(`🔥 ${TITLE}`).width;
-  text(ctx, MECHANIC, titleWidth + 38, 29, 16.5, PALETTE.paper, 700);
-  text(ctx, COUNTS, VIEW.width - 14, 29, 15, '#a8e6dd', 800, 'right');
-  void state;
-}
-
-function drawTaskCard(ctx, state) {
-  const x = 14;
-  const y = 66;
-  const w = 352;
-  const h = 128;
-  panel(ctx, x, y, w, h);
-  const errand = state.errand;
-  const done = state.errands.filter((e) => e.done).length;
-  text(ctx, `✉ ERRAND ${done + (errand ? 1 : 0)} / 54`, x + 16, y + 24, 15, PALETTE.gold, 900);
-  text(ctx, state.districtName.toUpperCase(), x + w - 16, y + 24, 13, '#9fd0e8', 800, 'right');
-  if (!errand) {
-    text(ctx, 'All 54 errands complete!', x + 16, y + 58, 20, PALETTE.paper, 800);
-    text(ctx, 'The atlas is whole again.', x + 16, y + 88, 15, '#cfd8e2', 600);
-    return;
-  }
-  const titleText = `${errand.icon} ${errand.title}`;
-  ctx.font = `850 19.5px ${FONT}`;
-  const titleSize = Math.min(19.5, 19.5 * (w - 64) / Math.max(1, ctx.measureText(titleText).width));
-  text(ctx, titleText, x + 16, y + 56, titleSize, PALETTE.paper, 850);
-  const dx = errand.targetX - state.player.x;
-  const dy = errand.targetY - state.player.y;
-  const dist = Math.hypot(dx, dy);
-  const bearing = bearingLabel(dx, dy);
-  text(ctx, `→ ${errand.toName} · ${formatDistance(dist)} ${bearing}`, x + 16, y + 84, 15.5, '#a8e6dd', 750);
-  text(ctx, `Reward ${coinsLabel(errand.rewardCoins)} · ${stampsLabel(errand.rewardStamps)}   [Tab] journal`, x + 16, y + 110, 14, '#cfd8e2', 600);
-  // Direction arrow, pointing along the isometric screen vector to the
-  // target so it agrees with where the target sits on screen.
-  const ax = x + w - 26;
-  const ay = y + 84;
-  ctx.save();
-  ctx.translate(ax, ay);
-  ctx.rotate(Math.atan2((dx + dy) / 2, dx - dy) + Math.PI / 2);
-  ctx.fillStyle = PALETTE.gold;
-  ctx.beginPath();
-  ctx.moveTo(0, -15); ctx.lineTo(10, 10); ctx.lineTo(0, 4); ctx.lineTo(-10, 10);
-  ctx.closePath(); ctx.fill();
-  ctx.restore();
-}
-
-export function bearingLabel(dx, dy) {
-  // Bearing from the isometric screen vector (right = dx - dy, down =
-  // (dx + dy) / 2), not the raw world vector: on screen the lighthouse
-  // up and to the right of the boat must read NE, not NW.
-  const names = ['E', 'SE', 'S', 'SW', 'W', 'NW', 'N', 'NE'];
-  const screenAngle = Math.atan2((dx + dy) / 2, dx - dy);
-  const index = Math.round(((screenAngle * 180 / Math.PI) + 360) / 45) % 8;
-  return names[index];
-}
-
-export function drawMinimap(ctx, state, x, y, w, h) {
-  panel(ctx, x - 6, y - 6, w + 12, h + 34);
-  text(ctx, 'ATLAS MAP  [M]', x + 4, y + h + 15, 14, PALETTE.gold, 900);
-  text(ctx, `${state.lit.size}/18 lit`, x + w - 2, y + h + 15, 13.5, '#a8e6dd', 750, 'right');
-  drawMapTiles(ctx, state, x, y, w, h, false);
-}
-
-export function drawMapTiles(ctx, state, x, y, w, h, labelled) {
-  const scaleX = w / state.world.width;
-  const scaleY = h / state.world.height;
-  ctx.save();
-  ctx.beginPath();
-  ctx.roundRect(x, y, w, h, 8);
-  ctx.clip();
-  // District ground.
-  for (const district of DISTRICTS) {
-    ctx.fillStyle = district.map;
-    ctx.fillRect(x + district.col * 48 * scaleX, y + district.row * 48 * scaleY, 48 * scaleX, 48 * scaleY);
-  }
-  // Water, roads and raised roads from the real tiles, 2x2 sampled.
-  for (let ty = 0; ty < state.world.height; ty += 2) {
-    for (let tx = 0; tx < state.world.width; tx += 2) {
-      const kind = state.world.tiles[ty * state.world.width + tx];
-      if (kind === TILE_KIND.WATER) ctx.fillStyle = '#3d8fc4';
-      else if (kind === TILE_KIND.SUNKEN_ROAD) ctx.fillStyle = '#7fb3d5';
-      else if (kind === TILE_KIND.RAISED_ROAD) ctx.fillStyle = '#ffe45e';
-      else if (kind === TILE_KIND.ROAD || kind === TILE_KIND.PLAZA) ctx.fillStyle = 'rgba(217,189,138,0.9)';
-      else continue;
-      ctx.fillRect(x + tx * scaleX, y + ty * scaleY, scaleX * 2 + 0.6, scaleY * 2 + 0.6);
-    }
-  }
-  ctx.strokeStyle = 'rgba(18,30,42,0.35)';
-  ctx.lineWidth = 1;
-  for (let i = 1; i < 3; i++) {
-    ctx.beginPath(); ctx.moveTo(x + i * 48 * scaleX, y); ctx.lineTo(x + i * 48 * scaleX, y + h); ctx.stroke();
-    ctx.beginPath(); ctx.moveTo(x, y + i * 48 * scaleY); ctx.lineTo(x + w, y + i * 48 * scaleY); ctx.stroke();
-  }
-  // Route.
-  if (state.player.route && state.player.route.length > 1) {
-    ctx.strokeStyle = '#ff8a3d';
-    ctx.lineWidth = labelled ? 3.4 : 2.6;
-    ctx.setLineDash([6, 4]);
-    ctx.beginPath();
-    state.player.route.forEach((node, i) => {
-      const px = x + node.x * scaleX;
-      const py = y + node.y * scaleY;
-      if (i === 0) ctx.moveTo(px, py);
-      else ctx.lineTo(px, py);
-    });
-    ctx.stroke();
-    ctx.setLineDash([]);
-  }
-  // Landmarks and beacons.
-  for (const mark of LANDMARKS) {
-    const px = x + (mark.x + 0.5) * scaleX;
-    const py = y + (mark.y + 0.5) * scaleY;
-    const isTarget = state.errand && state.errand.toId === mark.id;
-    ctx.fillStyle = isTarget ? '#ffe45e' : state.player.discovered.has(mark.id) ? '#ffffff' : 'rgba(255,255,255,0.55)';
-    ctx.strokeStyle = 'rgba(18,30,42,0.8)';
-    ctx.lineWidth = 1;
-    const r = isTarget ? 5.5 : labelled ? 3.6 : 2.6;
-    ctx.beginPath();
-    ctx.moveTo(px, py - r); ctx.lineTo(px + r, py); ctx.lineTo(px, py + r); ctx.lineTo(px - r, py);
-    ctx.closePath(); ctx.fill(); ctx.stroke();
-  }
-  for (const beacon of BEACONS) {
-    const px = x + (beacon.x + 0.5) * scaleX;
-    const py = y + (beacon.y + 0.5) * scaleY;
-    ctx.fillStyle = state.lit.has(beacon.id) ? '#ff8a3d' : '#5a6a7a';
-    ctx.strokeStyle = '#fff7e3';
-    ctx.lineWidth = 1.2;
-    ctx.beginPath(); ctx.arc(px, py, labelled ? 4.6 : 3.4, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
-  }
-  // Player arrow.
-  const px = x + state.player.x * scaleX;
-  const py = y + state.player.y * scaleY;
-  ctx.fillStyle = '#ffffff';
-  ctx.strokeStyle = '#17222e';
-  ctx.lineWidth = 1.6;
-  ctx.beginPath(); ctx.arc(px, py, labelled ? 6 : 4.6, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
-  ctx.fillStyle = '#d94f4f';
-  ctx.beginPath(); ctx.arc(px, py, labelled ? 3 : 2.3, 0, Math.PI * 2); ctx.fill();
-  ctx.restore();
-  ctx.strokeStyle = 'rgba(255,214,140,0.65)';
-  ctx.lineWidth = 1.6;
-  ctx.beginPath();
-  ctx.roundRect(x, y, w, h, 8);
-  ctx.stroke();
-}
-
-function drawProgress(ctx, state) {
-  const x = VIEW.width - 238;
-  const y = 66 + 222 + 44;
-  panel(ctx, x, y, 222, 104);
-  const done = state.errands.filter((e) => e.done).length;
-  text(ctx, `🔥 Beacons ${state.lit.size}/18`, x + 14, y + 22, 16, '#ffd28a', 850);
-  text(ctx, `◆ Landmarks ${state.player.discovered.size} / 27`, x + 14, y + 48, 16, PALETTE.paper, 800);
-  text(ctx, `✉ Errands ${done} / 54`, x + 14, y + 74, 16, PALETTE.paper, 800);
-  text(ctx, `◉ ${coinsLabel(state.player.coins)} · ✦ ${stampsLabel(state.player.stamps)}`, x + 14, y + 96, 13.5, '#a8e6dd', 700);
-  // Beacon progress bar.
-  ctx.fillStyle = 'rgba(255,255,255,0.16)';
-  ctx.beginPath(); ctx.roundRect(x + 146, y + 15, 62, 12, 6); ctx.fill();
-  ctx.fillStyle = PALETTE.ember;
-  ctx.beginPath(); ctx.roundRect(x + 146, y + 15, 62 * clamp(state.lit.size / 18, 0, 1), 12, 6); ctx.fill();
-}
-
-function drawCompass(ctx, state) {
-  const cx = VIEW.width / 2;
-  const y = 66;
-  panel(ctx, cx - 130, y, 260, 34, 17);
-  const facing = state.player.facing;
-  const points = [['N', -Math.PI / 2], ['E', 0], ['S', Math.PI / 2], ['W', Math.PI]];
-  for (const [letter, angle] of points) {
-    let diff = angle - facing;
-    while (diff > Math.PI) diff -= Math.PI * 2;
-    while (diff < -Math.PI) diff += Math.PI * 2;
-    const px = cx + diff * 62;
-    if (px < cx - 118 || px > cx + 118) continue;
-    text(ctx, letter, px, y + 17, letter === 'N' ? 18 : 15, letter === 'N' ? '#ff8a8a' : PALETTE.paper, 900, 'center');
-  }
-  ctx.fillStyle = PALETTE.gold;
-  ctx.beginPath();
-  ctx.moveTo(cx - 6, y + 4); ctx.lineTo(cx + 6, y + 4); ctx.lineTo(cx, y + 13);
-  ctx.closePath(); ctx.fill();
-}
-
-function drawBottomBar(ctx, state) {
-  const y = VIEW.height - 52;
-  ctx.fillStyle = 'rgba(14,24,36,0.92)';
-  ctx.fillRect(0, y, VIEW.width, 52);
-  ctx.fillStyle = PALETTE.gold;
-  ctx.fillRect(0, y, VIEW.width, 3);
-  const mode = modeLabel(state.player.mode);
-  const modeIcon = { foot: '👣', bicycle: '🚲', boat: '⛵', sailCart: '🛒' }[state.player.mode] || '👣';
-  panel(ctx, 14, y - 58, 250, 48, 10);
-  text(ctx, `${modeIcon} TRAVEL: ${mode.toUpperCase()}`, 28, y - 40, 17, '#ffd98a', 900);
-  text(ctx, state.travelHint, 28, y - 19, 13, '#cfd8e2', 600);
-  // Stamina.
-  panel(ctx, 272, y - 58, 150, 48, 10);
-  text(ctx, 'STAMINA', 282, y - 42, 12.5, '#cfd8e2', 800);
-  ctx.fillStyle = 'rgba(255,255,255,0.16)';
-  ctx.beginPath(); ctx.roundRect(282, y - 30, 130, 11, 5); ctx.fill();
-  ctx.fillStyle = state.player.stamina > 0.25 ? '#7ed957' : '#ff8a3d';
-  ctx.beginPath(); ctx.roundRect(282, y - 30, 130 * clamp(state.player.stamina, 0, 1), 11, 5); ctx.fill();
-  const clock = clockLabel(state.dayT);
-  if (state.prompt) {
-    ctx.font = `800 17px ${FONT}`;
-    const w = ctx.measureText(state.prompt).width + 36;
-    panel(ctx, VIEW.width / 2 - w / 2, y - 64, w, 42, 10);
-    text(ctx, state.prompt, VIEW.width / 2, y - 43, 17, '#ffe45e', 850, 'center');
-  }
-  text(ctx, 'WASD move · Shift run · Click = route · E interact · F mount · M map · Tab journal · Wheel zoom · P pause',
-    VIEW.width / 2 - 70, y + 27, 15.5, PALETTE.paper, 650, 'center');
-  text(ctx, `${clock} · ${state.weatherLabel}`, VIEW.width - 16, y + 27, 14, '#a8e6dd', 750, 'right');
-}
-
-export function clockLabel(dayT) {
-  const hours = (dayT * 24 + 6) % 24;
-  const hh = Math.floor(hours);
-  const mm = Math.floor((hours - hh) * 60);
-  const phase = hours < 5 ? 'Night' : hours < 8 ? 'Dawn' : hours < 12 ? 'Morning'
-    : hours < 17 ? 'Afternoon' : hours < 20 ? 'Dusk' : 'Night';
-  return `${phase} ${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}`;
-}
-
-function drawToast(ctx, state) {
-  const toast = state.toast;
-  ctx.font = `800 18px ${FONT}`;
-  const w = Math.min(700, ctx.measureText(toast.text).width + 48);
-  const x = 692 - w / 2;
-  const y = 110;
-  panel(ctx, x, y, w, 46, 12);
-  text(ctx, toast.text, 692, y + 24, 17.5, toast.colour || '#ffe45e', 850, 'center');
-}
-
-function drawBanner(ctx, state) {
-  const banner = state.banner;
-  const w = 640;
-  const x = VIEW.width / 2 - w / 2;
-  const y = 146;
-  panel(ctx, x, y, w, 92, 16);
-  text(ctx, banner.title, VIEW.width / 2, y + 32, 27, '#ffd98a', 900, 'center');
-  text(ctx, banner.body, VIEW.width / 2, y + 66, 17, PALETTE.paper, 700, 'center');
-}
-
-function drawPause(ctx) {
-  ctx.fillStyle = 'rgba(10,16,26,0.62)';
-  ctx.fillRect(0, 0, VIEW.width, VIEW.height);
-  panel(ctx, VIEW.width / 2 - 260, VIEW.height / 2 - 120, 520, 240, 18);
-  text(ctx, 'PAUSED', VIEW.width / 2, VIEW.height / 2 - 76, 40, '#ffd98a', 900, 'center');
-  text(ctx, 'Every beacon you relight raises a sunken road.', VIEW.width / 2, VIEW.height / 2 - 30, 17, PALETTE.paper, 700, 'center');
-  text(ctx, 'WASD move · Click route · E relight / deliver', VIEW.width / 2, VIEW.height / 2 + 8, 16, '#cfd8e2', 650, 'center');
-  text(ctx, 'F bicycle · boat · sail-cart · M atlas map', VIEW.width / 2, VIEW.height / 2 + 38, 16, '#cfd8e2', 650, 'center');
-  text(ctx, 'Press P or Esc to keep exploring', VIEW.width / 2, VIEW.height / 2 + 82, 16, '#a8e6dd', 800, 'center');
 }

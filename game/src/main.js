@@ -1,528 +1,583 @@
-// Beaconfall Atlas — every beacon you relight raises a sunken road:
-// 9 districts, 27 landmarks, 18 beacons, 54 errands, 4 ways to travel.
-// This file glues the modules together: state, the game loop, movement and
-// collision, interactions (relight, deliver, mount), saving and rendering.
-
-import { SAVE_KEY, TILE_KIND, VIEW, clamp, formatDistance } from './config.js';
-import { districtAt } from './districts.js';
-import { createInput } from './input.js';
-import { BEACONS, LANDMARKS, STARTING_LIT_BEACONS } from './landmarks.js';
-import { createAnimals, createNpcs, updateAnimals, updateNpcs } from './npcs.js';
-import { findRoute, nearestPassable, routeLength } from './pathfind.js';
-import { createPlayer, footSpeed, routeVelocity, setRoute, updateStamina } from './player.js';
-import { buildErrands, completeErrand, nextErrandId } from './quests.js';
-import { drawDarkness, drawEntities } from './render-sprites.js';
-import { drawParticles, drawRoute, drawSky, drawTerrain, drawWeather, unproject } from './render-terrain.js';
-import { coinsLabel, drawHud, drawTitleStrip, stampsLabel } from './hud.js';
-import { drawFullMap, drawJournal, mapClickToWorld } from './map.js';
-import { createAudio } from './audio.js';
-import { applyShot } from './shots.js';
-import { createVehicles, modeLabel, nearestVehicle, speedFor } from './vehicles.js';
-import { buildWorld, isRoadKind, passable, raiseSunkenRoad, tileAt } from './world.js';
+// CREASEBOUND — fold the paper continent so far cities touch.
+// 12 paper districts, 36 landmarks, 24 crease gates, 72 deliveries,
+// 4 ways to travel. State, input, game loop, interactions, saving and the
+// deterministic screenshot setups (?shot=cover|map|travel|fold).
+import { DISTRICTS, WORLD_W, WORLD_H, districtAt, districtOrigin, DISTRICT_W, DISTRICT_H } from './districts.js';
+import { LANDMARKS } from './landmarks.js';
+import { FOLD_PAIRS, GATES, partnerGate, sealedEdges } from './folds.js';
+import { planRoute, routeUsesFold } from './route.js';
+import { DELIVERIES, deliveryReward } from './deliveries.js';
+import { TRAVEL_MODES, travelMode } from './travel.js';
+import { drawSheet, drawCreaseLines, drawSealedWalls, drawRouteLine, drawFoldFlap, flapGeometry, seeded } from './render-paper.js';
+import { drawLandmark, drawGate, drawCourier, drawCraneShape, drawInkCart, drawCompassWheel, drawPigeon, drawTargetPin } from './render-sprites.js';
+import { drawHud, hudOccluders, VIEW_W, VIEW_H } from './hud.js';
+import { createLabelLayer } from './labels.js';
+import { drawFullMap } from './map.js';
+import { sfx } from './audio.js';
 
 const canvas = document.getElementById('game');
-canvas.width = VIEW.width;
-canvas.height = VIEW.height;
 const ctx = canvas.getContext('2d');
-const statusLine = document.getElementById('status');
-const audio = createAudio();
-const params = new URLSearchParams(window.location.search);
-const seed = Number(params.get('seed')) || 20261224;
-const shotName = params.get('shot');
+const params = new URLSearchParams(location.search);
+const shot = params.get('shot');
 
 const state = {
-  world: buildWorld(seed),
-  player: createPlayer(),
-  vehicles: createVehicles(),
-  npcs: createNpcs(),
-  animals: createAnimals(),
-  errands: buildErrands(),
-  errand: null,
-  lit: new Set(),
-  raiseAnim: new Map(),
-  particles: [],
-  camera: { x: 69.5, y: 94, zoom: 0.92 },
-  cameraLock: false,
-  shotMode: null,
   time: 0,
-  dayT: 0.10,
-  weather: 'clear',
-  weatherLabel: 'Clear skies',
-  weatherTimer: 75,
-  overlay: null,
-  paused: false,
-  toast: null,
-  banner: null,
-  prompt: null,
-  travelHint: 'Shift to run',
-  districtName: 'Bellflower Meadow',
+  clock: 0.3, // paper day cycle: 0 dawn, 0.5 noon, 0.75 dusk, 1 night
+  dayLabel: 'Morning',
+  player: { x: 960, y: 800, facing: 1, walkPhase: 0, moving: false },
+  cam: { x: 960, y: 800, zoom: 1 },
+  mode: 'foot',
+  folded: new Set(),
+  foldAnim: null,
+  foldCount: 0,
+  purse: 40,
+  done: 0,
+  deliveryIndex: 0,
+  delivery: DELIVERIES[0],
+  stage: 'pickup',
+  foldsUsedThisDelivery: 0,
+  objective: LANDMARKS[DELIVERIES[0].from],
+  route: { points: [], cost: 0, legs: [] },
+  routeCost: 0,
+  routeUsesFold: false,
+  routeTarget: null,
+  walkQueue: [],
+  mapOpen: false,
+  banner: '',
+  bannerUntil: 0,
+  prompt: '',
+  frozen: false,
+  vehicles: {
+    crane: { x: 820, y: 690 },
+    cart: { x: 1080, y: 910 },
+    wheel: { x: 760, y: 930 },
+  },
+  npcs: [],
+  pigeons: [],
   stepTimer: 0,
+  sealedTimer: 0,
 };
-state.errand = state.errands[0];
-for (const id of STARTING_LIT_BEACONS) {
-  state.lit.add(id);
-  raiseSunkenRoad(state.world, id);
+
+// NPC couriers stroll landmark to landmark; pigeons circle with tiny letters.
+{
+  const rand = seeded(4242);
+  const coats = ['#7a3b6e', '#b85a33', '#3c5a78', '#677538', '#8a4a2b', '#41528f', '#a63d5a', '#2e6f6a'];
+  for (let i = 0; i < 8; i++) {
+    const home = LANDMARKS[Math.floor(rand() * 36)];
+    state.npcs.push({
+      x: home.x + 60, y: home.y + 70, target: LANDMARKS[Math.floor(rand() * 36)],
+      speed: 85 + rand() * 55, walkPhase: rand() * 6, facing: 1, coat: coats[i],
+    });
+  }
+  for (let i = 0; i < 14; i++) {
+    state.pigeons.push({ phase: rand() * Math.PI * 2, radius: 90 + rand() * 190, speed: 0.25 + rand() * 0.2, s: 0.8 + rand() * 0.5 });
+  }
 }
-state.player.discovered.add(14);
 
-if (shotName) applyShot(state, shotName);
-else loadSave();
-
-function toast(text, seconds = 4.2, colour = '#ffe45e') {
-  state.toast = { text, until: state.time + seconds, colour };
+function showBanner(text, seconds = 4.5) {
+  state.banner = text;
+  state.bannerUntil = state.time + seconds;
 }
-
-function banner(title, body, seconds = 5) {
-  state.banner = { title, body, until: state.time + seconds };
+function recomputeRoute() {
+  const target = state.routeTarget || state.objective;
+  state.route = planRoute(state.folded, state.player, target);
+  state.routeCost = state.route.cost;
+  state.routeUsesFold = routeUsesFold(state.route);
 }
-
-function saveGame() {
-  if (state.shotMode) return;
+function setDelivery(index, stage) {
+  state.deliveryIndex = ((index % 72) + 72) % 72;
+  state.delivery = DELIVERIES[state.deliveryIndex];
+  state.stage = stage;
+  state.objective = LANDMARKS[stage === 'pickup' ? state.delivery.from : state.delivery.to];
+  state.routeTarget = null;
+  state.walkQueue = [];
+  recomputeRoute();
+}
+function save() {
+  if (shot) return;
   try {
-    window.localStorage.setItem(SAVE_KEY, JSON.stringify({
-      lit: [...state.lit],
-      done: state.errands.filter((e) => e.done).map((e) => e.id),
-      active: state.errand ? state.errand.id : -1,
-      coins: state.player.coins,
-      stamps: state.player.stamps,
-      discovered: [...state.player.discovered],
-      x: state.player.x,
-      y: state.player.y,
+    localStorage.setItem('creasebound-save-v1', JSON.stringify({
+      purse: state.purse, done: state.done, deliveryIndex: state.deliveryIndex,
+      stage: state.stage, folded: [...state.folded], foldCount: state.foldCount,
+      player: { x: state.player.x, y: state.player.y }, mode: state.mode,
     }));
-  } catch {
-    // Hosting may block storage; the game plays on without saving.
-  }
+  } catch { /* private mode: play on without saving */ }
 }
-
-function loadSave() {
+function load() {
+  if (shot) return;
   try {
-    const raw = window.localStorage.getItem(SAVE_KEY);
+    const raw = localStorage.getItem('creasebound-save-v1');
     if (!raw) return;
-    const save = JSON.parse(raw);
-    for (const id of save.lit || []) {
-      if (BEACONS[id] && !state.lit.has(id)) {
-        state.lit.add(id);
-        raiseSunkenRoad(state.world, id);
-      }
-    }
-    for (const id of save.done || []) if (state.errands[id]) state.errands[id].done = true;
-    const active = save.active >= 0 && state.errands[save.active] && !state.errands[save.active].done
-      ? save.active
-      : nextErrandId(state.errands);
-    state.errand = active >= 0 ? state.errands[active] : null;
-    state.player.coins = save.coins ?? state.player.coins;
-    state.player.stamps = save.stamps ?? 0;
-    for (const id of save.discovered || []) state.player.discovered.add(id);
-    if (Number.isFinite(save.x) && passable(state.world, Math.floor(save.x), Math.floor(save.y), 'foot')) {
-      state.player.x = save.x;
-      state.player.y = save.y;
-      state.camera.x = save.x;
-      state.camera.y = save.y - 4;
-    }
-  } catch {
-    // A blocked or corrupt save never stops the game.
-  }
+    const data = JSON.parse(raw);
+    state.purse = data.purse ?? state.purse;
+    state.done = data.done ?? 0;
+    state.folded = new Set(data.folded || []);
+    state.foldCount = data.foldCount ?? 0;
+    if (data.player) { state.player.x = data.player.x; state.player.y = data.player.y; }
+    state.mode = data.mode || 'foot';
+    setDelivery(data.deliveryIndex ?? 0, data.stage || 'pickup');
+    state.cam.x = state.player.x; state.cam.y = state.player.y;
+  } catch { /* corrupted save: start fresh */ }
 }
 
-const input = createInput(canvas, {
-  onFirstInput() {
-    audio.unlock();
-    if (state.cameraLock && !state.shotMode) state.cameraLock = false;
-  },
-  onZoom(factor) {
-    state.camera.zoom = clamp(state.camera.zoom * factor, 0.55, 1.7);
-  },
-  onKey(key) {
-    if (state.shotMode) state.cameraLock = false;
-    if (key === 'm') state.overlay = state.overlay === 'map' ? null : 'map';
-    else if (key === 'tab') state.overlay = state.overlay === 'journal' ? null : 'journal';
-    else if (key === 'escape') {
-      if (state.overlay) state.overlay = null;
-      else state.paused = false;
-    } else if (key === 'p') state.paused = !state.paused;
-    else if (key === 'e') interact();
-    else if (key === 'f') toggleVehicle();
-    else if (key === 'b' && state.player.mode === 'bicycle') audio.bell();
-  },
-  onClick(screenX, screenY, button) {
-    if (button !== 0) return;
-    if (state.overlay === 'map') {
-      const target = mapClickToWorld(state, screenX, screenY);
-      if (target) {
-        setRouteTo(target.x, target.y);
-        state.overlay = null;
+// ---- folding -------------------------------------------------------------
+function toggleFold(gate) {
+  const pair = FOLD_PAIRS[gate.pair];
+  const a = DISTRICTS[pair.a].name, b = DISTRICTS[pair.b].name;
+  const sealA = DISTRICTS[pair.seals[0]].name, sealB = DISTRICTS[pair.seals[1]].name;
+  if (state.folded.has(pair.id)) {
+    state.folded.delete(pair.id);
+    state.foldAnim = { pair: pair.id, t: 0.85, dir: -1 };
+    showBanner('Unfolded: ' + a + ' and ' + b + ' drift apart — ' + sealA + '–' + sealB + ' road reopens');
+    sfx.unfold();
+  } else {
+    state.folded.add(pair.id);
+    state.foldCount++;
+    state.foldAnim = { pair: pair.id, t: 0, dir: 1 };
+    showBanner('FOLDED! ' + a + ' now touches ' + b + ' — but ' + sealA + '–' + sealB + ' seals shut');
+    sfx.fold();
+  }
+  recomputeRoute();
+  save();
+}
+function stepThroughGate(gate) {
+  const partner = partnerGate(gate);
+  state.player.x = partner.x + 70;
+  state.player.y = partner.y + 86;
+  state.cam.x = state.player.x;
+  state.cam.y = state.player.y;
+  state.foldsUsedThisDelivery++;
+  state.walkQueue = [];
+  state.routeTarget = null;
+  showBanner('Through the crease: ' + DISTRICTS[gate.district].name + ' → ' + DISTRICTS[partner.district].name + ' in one step!');
+  sfx.gate();
+  recomputeRoute();
+  save();
+}
+
+// ---- sealed trade-off walls ----------------------------------------------
+function crossesSealedWall(from, to) {
+  for (const key of sealedEdges(state.folded)) {
+    const [a, b] = key.split('-').map(Number);
+    const oa = districtOrigin(a), ob = districtOrigin(b);
+    if (oa.y === ob.y) { // vertical border between side-by-side districts
+      const bx = Math.max(oa.x, ob.x);
+      if ((from.x - bx) * (to.x - bx) < 0) {
+        const f = (bx - from.x) / (to.x - from.x);
+        const y = from.y + (to.y - from.y) * f;
+        if (y > oa.y && y < oa.y + DISTRICT_H) return true;
       }
-      return;
-    }
-    if (state.overlay) {
-      state.overlay = null;
-      return;
-    }
-    if (screenY < 62 || screenY > VIEW.height - 56) return;
-    const worldPoint = unproject(state, screenX, screenY);
-    // Clicking a landmark or beacon targets it exactly.
-    let target = worldPoint;
-    for (const mark of LANDMARKS) {
-      if (Math.hypot(mark.x + 0.5 - worldPoint.x, mark.y + 0.5 - worldPoint.y) < 2.4) {
-        target = { x: mark.x + 0.5, y: mark.y + 0.5 };
+    } else { // horizontal border
+      const by = Math.max(oa.y, ob.y);
+      if ((from.y - by) * (to.y - by) < 0) {
+        const f = (by - from.y) / (to.y - from.y);
+        const x = from.x + (to.x - from.x) * f;
+        if (x > oa.x && x < oa.x + DISTRICT_W) return true;
       }
     }
-    for (const beacon of BEACONS) {
-      if (Math.hypot(beacon.x + 0.5 - worldPoint.x, beacon.y + 0.5 - worldPoint.y) < 2.2) {
-        target = { x: beacon.x + 0.5, y: beacon.y + 0.5 };
-      }
+  }
+  return false;
+}
+
+// ---- interaction ----------------------------------------------------------
+function nearestGate() {
+  let best = null, bestD = 120;
+  for (const g of GATES) {
+    const d = Math.hypot(g.x - state.player.x, g.y - state.player.y);
+    if (d < bestD) { bestD = d; best = g; }
+  }
+  return best;
+}
+function interact() {
+  sfx.unlock();
+  const gate = nearestGate();
+  if (gate && state.folded.has(gate.pair) && Math.hypot(gate.x - state.player.x, gate.y - state.player.y) < 105) {
+    stepThroughGate(gate);
+    return;
+  }
+  const obj = state.objective;
+  if (Math.hypot(obj.x - state.player.x, obj.y - state.player.y) < 125) {
+    if (state.stage === 'pickup') {
+      state.stage = 'deliver';
+      state.objective = LANDMARKS[state.delivery.to];
+      state.foldsUsedThisDelivery = 0;
+      showBanner('Collected the ' + state.delivery.parcel + ' — now to ' + state.objective.name + '!');
+      sfx.pickup();
+    } else {
+      const reward = deliveryReward(state.delivery, state.foldsUsedThisDelivery);
+      state.purse += reward;
+      state.done++;
+      showBanner('Delivery complete! +' + reward + ' stamps' +
+        (state.foldsUsedThisDelivery ? ' (fold bonus included!)' : '') +
+        ' — ' + state.done + ' of 72 delivered');
+      sfx.delivered();
+      setDelivery(state.deliveryIndex + 1, 'pickup');
     }
-    setRouteTo(target.x, target.y);
-  },
+    recomputeRoute();
+    save();
+    return;
+  }
+  // Inspecting any nearby landmark.
+  const near = LANDMARKS.find((l) => Math.hypot(l.x - state.player.x, l.y - state.player.y) < 125);
+  if (near) showBanner(near.name + ', ' + DISTRICTS[near.district].name + ' — pop-up landmark ' + (near.id + 1) + ' of 36');
+}
+function switchTravel(id) {
+  if (state.mode === id) return;
+  if (state.mode !== 'foot') {
+    state.vehicles[state.mode] = { x: state.player.x - 90, y: state.player.y + 40 };
+  }
+  state.mode = id;
+  const mode = travelMode(id);
+  showBanner(mode.name + ' — ' + mode.blurb, 2.6);
+  sfx.unlock();
+  if (id === 'crane') sfx.wing();
+  save();
+}
+
+// ---- input ----------------------------------------------------------------
+const keys = new Set();
+addEventListener('keydown', (e) => {
+  const k = e.key.toLowerCase();
+  keys.add(k);
+  sfx.unlock();
+  if (k === 'm') state.mapOpen = !state.mapOpen;
+  if (k === 'escape') state.mapOpen = false;
+  if (k === 'e') interact();
+  if (k === 'f') {
+    const gate = nearestGate();
+    if (gate) toggleFold(gate);
+    else showBanner('Find a crease gate (red dashed arch) and press F to fold', 2.8);
+  }
+  const mode = TRAVEL_MODES.find((m) => m.key === k);
+  if (mode) switchTravel(mode.id);
+  if (['arrowup', 'arrowdown', 'arrowleft', 'arrowright', ' '].includes(k)) e.preventDefault();
+});
+addEventListener('keyup', (e) => keys.delete(e.key.toLowerCase()));
+canvas.addEventListener('wheel', (e) => {
+  e.preventDefault();
+  state.cam.zoom = Math.max(0.68, Math.min(1.35, state.cam.zoom * (e.deltaY < 0 ? 1.08 : 0.93)));
+}, { passive: false });
+canvas.addEventListener('click', (e) => {
+  sfx.unlock();
+  if (state.mapOpen) { state.mapOpen = false; return; }
+  const rect = canvas.getBoundingClientRect();
+  const sx = (e.clientX - rect.left) * (VIEW_W / rect.width);
+  const sy = (e.clientY - rect.top) * (VIEW_H / rect.height);
+  const wx = state.cam.x + (sx - VIEW_W / 2) / state.cam.zoom;
+  const wy = state.cam.y + (sy - 407) / state.cam.zoom;
+  const target = { x: Math.max(30, Math.min(WORLD_W - 30, wx)), y: Math.max(30, Math.min(WORLD_H - 30, wy)) };
+  const landmark = LANDMARKS.find((l) => Math.hypot(l.x - target.x, l.y - target.y) < 90);
+  if (landmark) { target.x = landmark.x; target.y = landmark.y + 70; }
+  state.routeTarget = target;
+  const plan = planRoute(state.folded, state.player, target);
+  state.walkQueue = plan.points.slice();
+  recomputeRoute();
 });
 
-function setRouteTo(x, y) {
-  const mode = state.player.mode === 'boat' ? 'boat' : 'foot';
-  const route = findRoute(state.world, state.player, { x, y }, mode);
-  if (!route) {
-    audio.denied();
-    toast(mode === 'boat'
-      ? '⛵ No water route there — step ashore with F near land'
-      : '🌊 No dry route — relight a beacon to raise its sunken road, or take a boat', 5, '#ffb3a3');
-    return;
-  }
-  setRoute(state.player, route);
-  audio.routeSet();
-  toast(`🧭 Route set · ${formatDistance(routeLength(route))} by ${modeLabel(state.player.mode).toLowerCase()}`, 3);
-}
-
-function nearestBeacon(maxDistance = 2.6) {
-  let best = null;
-  let bestDistance = maxDistance;
-  for (const beacon of BEACONS) {
-    const d = Math.hypot(beacon.x + 0.5 - state.player.x, beacon.y + 0.5 - state.player.y);
-    if (d < bestDistance) {
-      best = beacon;
-      bestDistance = d;
-    }
-  }
-  return best;
-}
-
-function nearestLandmark(maxDistance = 3.2) {
-  let best = null;
-  let bestDistance = maxDistance;
-  for (const mark of LANDMARKS) {
-    const d = Math.hypot(mark.x + 0.5 - state.player.x, mark.y + 0.5 - state.player.y);
-    if (d < bestDistance) {
-      best = mark;
-      bestDistance = d;
-    }
-  }
-  return best;
-}
-
-function interact() {
-  const beacon = nearestBeacon();
-  if (beacon && !state.lit.has(beacon.id)) {
-    relightBeacon(beacon);
-    return;
-  }
-  const errand = state.errand;
-  if (errand && Math.hypot(errand.targetX - state.player.x, errand.targetY - state.player.y) < 3.4) {
-    const reward = completeErrand(state.errands, errand.id);
-    if (reward) {
-      state.player.coins += reward.coins;
-      state.player.stamps += reward.stamps;
-      state.player.discovered.add(errand.toId);
-      audio.errandDone();
-      const nextId = nextErrandId(state.errands, errand.id);
-      state.errand = nextId >= 0 ? state.errands[nextId] : null;
-      banner(`✉ ERRAND COMPLETE  +${coinsLabel(reward.coins)} · +${stampsLabel(reward.stamps)}`,
-        state.errand ? `Next: ${state.errand.title}` : 'All 54 errands complete — the atlas is whole!');
-      saveGame();
-      return;
-    }
-  }
-  const mark = nearestLandmark();
-  if (mark) {
-    if (!state.player.discovered.has(mark.id)) {
-      state.player.discovered.add(mark.id);
-      audio.discover();
-      toast(`◆ Discovered ${mark.name} · ${mark.districtName} (${state.player.discovered.size}/27)`, 4.5);
-      saveGame();
-    } else {
-      toast(`◆ ${mark.name} · ${mark.districtName}`, 3);
-    }
-    return;
-  }
-  const npc = state.npcs.find((n) => Math.hypot(n.x - state.player.x, n.y - state.player.y) < 2.6);
-  if (npc) {
-    const lines = [
-      'Relight a beacon and watch its road rise out of the water!',
-      'Bicycles fly on roads. Sail-carts fly even faster.',
-      'The boat crosses lakes no road can — until a beacon raises one.',
-      'Press M for the atlas. The yellow roads are the raised ones.',
-    ];
-    toast(`💬 ${npc.name}: “${lines[Math.floor(state.time / 7) % lines.length]}”`, 4.5, '#c8f0e8');
-    return;
-  }
-  if (beacon && state.lit.has(beacon.id)) {
-    toast(`🔥 ${beacon.name} burns bright — its sunken road is raised`, 3.4, '#ffd28a');
-  }
-}
-
-function relightBeacon(beacon) {
-  state.lit.add(beacon.id);
-  const line = raiseSunkenRoad(state.world, beacon.id);
-  state.raiseAnim.set(beacon.id, 0);
-  audio.beaconChord();
-  for (let i = 0; i < 70; i++) {
-    const tile = line[i % line.length];
-    state.particles.push({
-      x: tile.x + 0.5 + Math.sin(i * 2.7) * 0.5,
-      y: tile.y + 0.5 + Math.cos(i * 1.9) * 0.5,
-      h: 0.3 + (i % 6) * 0.12,
-      life: 2.8,
-      maxLife: 2.8,
-      size: 3.4 + (i % 4),
-      colour: i % 3 ? '#ffffff' : '#ffd98a',
-    });
-  }
-  banner(`🔥 ${beacon.name.toUpperCase()} RELIT  (${state.lit.size}/18)`,
-    'Its sunken road is rising from the water — a new dry crossing!');
-  saveGame();
-}
-
-function toggleVehicle() {
-  const player = state.player;
-  if (player.mode !== 'foot') {
-    const vehicle = state.vehicles.find((v) => v.id === player.vehicleId);
-    if (player.mode === 'boat') {
-      const shore = nearestPassable(state.world, player.x, player.y, 'foot', 3);
-      if (!shore || Math.hypot(shore.x + 0.5 - player.x, shore.y + 0.5 - player.y) > 2.6) {
-        audio.denied();
-        toast('⛵ Sail closer to shore before stepping off', 3.4, '#ffb3a3');
-        return;
-      }
-      if (vehicle) {
-        vehicle.x = player.x;
-        vehicle.y = player.y;
-        vehicle.ridden = false;
-      }
-      player.x = shore.x + 0.5;
-      player.y = shore.y + 0.5;
-    } else if (vehicle) {
-      vehicle.x = player.x;
-      vehicle.y = player.y;
-      vehicle.facing = player.facing;
-      vehicle.ridden = false;
-      const side = nearestPassable(state.world, player.x + 1, player.y + 1, 'foot', 3);
-      if (side) {
-        player.x = side.x + 0.5;
-        player.y = side.y + 0.5;
-      }
-    }
-    player.mode = 'foot';
-    player.vehicleId = null;
-    player.route = null;
-    audio.mount();
-    toast('👣 On foot again', 2.4);
-    return;
-  }
-  const vehicle = nearestVehicle(state.vehicles, player.x, player.y);
-  if (!vehicle) {
-    toast('No vehicle nearby — bicycles, boats and sail-carts wait at shores and depots', 3.6, '#ffb3a3');
-    return;
-  }
-  vehicle.ridden = true;
-  player.mode = vehicle.kind;
-  player.vehicleId = vehicle.id;
-  player.x = vehicle.x;
-  player.y = vehicle.y;
-  player.facing = vehicle.facing;
-  player.route = null;
-  audio.mount();
-  const hints = {
-    bicycle: '🚲 Bicycle — fast on roads, ring the bell with B',
-    boat: '⛵ Boat — water only, F steps ashore',
-    sailCart: '🛒 Sail-cart — fastest on roads and open flats',
-  };
-  toast(hints[vehicle.kind], 3.6);
-}
-
-function canStand(x, y, mode) {
-  const r = 0.32;
-  return passable(state.world, Math.floor(x - r), Math.floor(y - r), mode)
-    && passable(state.world, Math.floor(x + r), Math.floor(y - r), mode)
-    && passable(state.world, Math.floor(x - r), Math.floor(y + r), mode)
-    && passable(state.world, Math.floor(x + r), Math.floor(y + r), mode);
-}
-
-function updatePlayer(dt) {
-  const player = state.player;
-  const axis = state.overlay || state.paused ? null : input.axis();
-  let velocity = null;
-  if (axis) {
-    player.route = null;
-    const speed = player.mode === 'foot'
-      ? footSpeed(player, input.running())
-      : speedFor(state.world, player.mode, player.x, player.y);
-    velocity = { vx: axis.x * speed, vy: axis.y * speed };
-  } else if (player.route && !state.overlay && !state.paused) {
-    const speed = player.mode === 'foot'
-      ? footSpeed(player, input.running())
-      : speedFor(state.world, player.mode, player.x, player.y);
-    velocity = routeVelocity(player, speed);
-    if (!velocity && player.route === null) toast('🧭 Arrived', 2);
-  }
-  player.moving = Boolean(velocity);
-  if (velocity) {
-    player.facing = Math.atan2(velocity.vy, velocity.vx);
-    const mode = player.mode === 'boat' ? 'boat' : 'foot';
-    const nextX = player.x + velocity.vx * dt;
-    const nextY = player.y + velocity.vy * dt;
-    if (canStand(nextX, player.y, mode)) player.x = nextX;
-    if (canStand(player.x, nextY, mode)) player.y = nextY;
-    player.walkPhase += dt * (player.mode === 'foot' ? 9.5 : 5);
-    state.stepTimer -= dt;
-    if (state.stepTimer <= 0) {
-      state.stepTimer = player.mode === 'boat' ? 0.55 : 0.34;
-      if (player.mode === 'boat') audio.splash();
-      else if (player.mode === 'foot') audio.step(isRoadKind(tileAt(state.world, player.x, player.y)));
-    }
-    if (player.mode === 'boat' && Math.random() < 0.5) {
-      state.particles.push({
-        x: player.x - Math.cos(player.facing) * 0.9,
-        y: player.y - Math.sin(player.facing) * 0.9,
-        h: 0.05, life: 1.4, maxLife: 1.4, size: 3.2, colour: '#ffffff',
-      });
-    }
-  } else {
-    player.running = false;
-  }
-  updateStamina(player, dt);
-  const vehicle = state.vehicles.find((v) => v.id === player.vehicleId);
-  if (vehicle && player.mode !== 'foot') {
-    vehicle.x = player.x;
-    vehicle.y = player.y;
-    vehicle.facing = player.facing;
-  }
-  state.districtName = districtAt(player.x, player.y).name;
-  state.travelHint = {
-    foot: 'Shift to run · F mounts a vehicle',
-    bicycle: isRoadKind(tileAt(state.world, player.x, player.y)) ? 'On a road — flying! B rings the bell' : 'Off-road is slower — find a road',
-    boat: 'Water only · F steps ashore',
-    sailCart: isRoadKind(tileAt(state.world, player.x, player.y)) ? 'Full sail on the road!' : 'Flats are fine, roads are fastest',
-  }[player.mode];
-  // Discover landmarks by arriving near them.
-  const mark = nearestLandmark(3.6);
-  if (mark && !state.player.discovered.has(mark.id)) {
-    state.player.discovered.add(mark.id);
-    audio.discover();
-    toast(`◆ Discovered ${mark.name} · ${mark.districtName} (${state.player.discovered.size}/27)`, 4);
-    saveGame();
-  }
-}
-
-function updatePrompt() {
-  const beacon = nearestBeacon();
-  if (beacon && !state.lit.has(beacon.id)) {
-    state.prompt = `[E] Relight ${beacon.name} — raise its sunken road`;
-    return;
-  }
-  const errand = state.errand;
-  if (errand && Math.hypot(errand.targetX - state.player.x, errand.targetY - state.player.y) < 3.4) {
-    state.prompt = `[E] Complete errand at ${errand.toName}`;
-    return;
-  }
-  if (state.player.mode !== 'foot') {
-    state.prompt = `[F] Leave the ${modeLabel(state.player.mode).toLowerCase()}`;
-    return;
-  }
-  const vehicle = nearestVehicle(state.vehicles, state.player.x, state.player.y);
-  if (vehicle) {
-    state.prompt = `[F] Ride the ${modeLabel(vehicle.kind).toLowerCase()}`;
-    return;
-  }
-  const mark = nearestLandmark();
-  state.prompt = mark ? `[E] ${mark.name}` : null;
-}
-
+// ---- update ---------------------------------------------------------------
 function update(dt) {
   state.time += dt;
-  if (state.cameraLock) {
-    // Screenshot setup: hold the prepared scene still (water, flames and
-    // windmills still animate) until the player first touches a key.
-    updatePrompt();
+  state.clock = (state.clock + dt / 240) % 1;
+  state.dayLabel = state.clock < 0.18 ? 'Dawn' : state.clock < 0.55 ? 'Morning' : state.clock < 0.72 ? 'Afternoon' : state.clock < 0.86 ? 'Dusk' : 'Night';
+  if (state.foldAnim) {
+    state.foldAnim.t += dt * 0.55 * state.foldAnim.dir;
+    if (state.foldAnim.t >= 1 || state.foldAnim.t <= 0) state.foldAnim = null;
+  }
+  // Movement: keys first, else follow the clicked route.
+  let mx = 0, my = 0;
+  if (keys.has('a') || keys.has('arrowleft')) mx -= 1;
+  if (keys.has('d') || keys.has('arrowright')) mx += 1;
+  if (keys.has('w') || keys.has('arrowup')) my -= 1;
+  if (keys.has('s') || keys.has('arrowdown')) my += 1;
+  const mode = travelMode(state.mode);
+  if (mx || my) {
+    state.walkQueue = [];
+    state.routeTarget = null;
+    const len = Math.hypot(mx, my);
+    mx /= len; my /= len;
+  } else if (state.walkQueue.length) {
+    const next = state.walkQueue[0];
+    const dx = next.x - state.player.x, dy = next.y - state.player.y;
+    const d = Math.hypot(dx, dy);
+    if (d < 26) {
+      state.walkQueue.shift();
+      if (next.viaFold) {
+        state.foldsUsedThisDelivery++;
+        showBanner('Through the crease — far cities, one step!', 2.6);
+        sfx.gate();
+      }
+      if (!state.walkQueue.length) { state.routeTarget = null; recomputeRoute(); }
+    } else { mx = dx / d; my = dy / d; }
+  }
+  state.player.moving = Boolean(mx || my);
+  if (state.player.moving) {
+    const step = mode.speed * dt;
+    const from = { x: state.player.x, y: state.player.y };
+    const to = {
+      x: Math.max(26, Math.min(WORLD_W - 26, from.x + mx * step)),
+      y: Math.max(40, Math.min(WORLD_H - 20, from.y + my * step)),
+    };
+    if (!mode.flies && crossesSealedWall(from, to)) {
+      if (state.time > state.sealedTimer) {
+        state.sealedTimer = state.time + 2.4;
+        showBanner('Sealed crease! This road closed when you folded — unfold, detour, or fly the crane (2)', 3);
+        sfx.sealed();
+      }
+      state.walkQueue = [];
+    } else {
+      state.player.x = to.x;
+      state.player.y = to.y;
+    }
+    if (mx) state.player.facing = mx > 0 ? 1 : -1;
+    state.player.walkPhase += dt * (state.mode === 'foot' ? 11 : 7);
+    state.stepTimer -= dt;
+    if (state.stepTimer <= 0) {
+      state.stepTimer = state.mode === 'crane' ? 0.55 : 0.34;
+      if (state.mode === 'crane') sfx.wing(); else sfx.step();
+    }
+    if (!state.routeTarget) recomputeRoute();
+  }
+  // Camera glides after the courier.
+  const look = 0.06;
+  state.cam.x += (state.player.x - state.cam.x) * Math.min(1, dt * 4 + look * 0);
+  state.cam.y += (state.player.y - state.cam.y) * Math.min(1, dt * 4);
+  state.cam.x = Math.max(430, Math.min(WORLD_W - 430, state.cam.x));
+  state.cam.y = Math.max(300, Math.min(WORLD_H - 300, state.cam.y));
+  // NPC couriers.
+  for (const npc of state.npcs) {
+    const dx = npc.target.x - npc.x, dy = npc.target.y + 80 - npc.y;
+    const d = Math.hypot(dx, dy);
+    if (d < 30) {
+      npc.target = LANDMARKS[Math.floor(Math.random() * 36)];
+    } else {
+      npc.x += (dx / d) * npc.speed * dt;
+      npc.y += (dy / d) * npc.speed * dt;
+      npc.facing = dx > 0 ? 1 : -1;
+      npc.walkPhase += dt * 9;
+    }
+  }
+  // Context prompt.
+  const gate = nearestGate();
+  const obj = state.objective;
+  if (gate && Math.hypot(gate.x - state.player.x, gate.y - state.player.y) < 120) {
+    const pair = FOLD_PAIRS[gate.pair];
+    state.prompt = state.folded.has(pair.id)
+      ? 'E step through to ' + DISTRICTS[gate.partner].name + '   ·   F unfold'
+      : 'F fold ' + DISTRICTS[pair.a].name + ' onto ' + DISTRICTS[pair.b].name +
+        ' (seals ' + DISTRICTS[pair.seals[0]].name + '–' + DISTRICTS[pair.seals[1]].name + ')';
+  } else if (Math.hypot(obj.x - state.player.x, obj.y - state.player.y) < 125) {
+    state.prompt = state.stage === 'pickup'
+      ? 'E collect the ' + state.delivery.parcel + ' at ' + obj.name
+      : 'E deliver the ' + state.delivery.parcel + ' at ' + obj.name;
+  } else {
+    state.prompt = '';
+  }
+}
+
+// ---- drawing --------------------------------------------------------------
+function draw() {
+  ctx.fillStyle = '#4a3626';
+  ctx.fillRect(0, 0, VIEW_W, VIEW_H);
+  if (state.mapOpen) {
+    drawFullMap(ctx, state);
     return;
   }
-  if (!state.paused) {
-    state.dayT = (state.dayT + dt / 300) % 1;
-    state.weatherTimer -= dt;
-    if (state.weatherTimer <= 0 && !state.shotMode) {
-      state.weatherTimer = 80;
-      const cycle = ['clear', 'clear', 'rain', 'clear', 'fog'];
-      state.weather = cycle[Math.floor(state.time / 80) % cycle.length];
-      state.weatherLabel = { clear: 'Clear skies', rain: 'Light rain', fog: 'Sea fog' }[state.weather];
-    }
-    updatePlayer(dt);
-    updateNpcs(state.npcs, dt, state.time);
-    updateAnimals(state.animals, dt, state.time);
-    for (const [id, progress] of state.raiseAnim) {
-      const next = progress + dt / 3.2;
-      if (next >= 1) state.raiseAnim.delete(id);
-      else state.raiseAnim.set(id, next);
-    }
-    state.particles = state.particles.filter((particle) => {
-      particle.life -= dt;
-      particle.h += dt * 0.24;
-      return particle.life > 0;
-    });
-    if (!state.cameraLock) {
-      const lookX = state.player.x + Math.cos(state.player.facing) * 2.2;
-      const lookY = state.player.y + Math.sin(state.player.facing) * 2.2 - 3.4;
-      state.camera.x += (lookX - state.camera.x) * Math.min(1, dt * 3.2);
-      state.camera.y += (lookY - state.camera.y) * Math.min(1, dt * 3.2);
-    }
-    updatePrompt();
+  const zoom = state.cam.zoom;
+  const view = {
+    x0: state.cam.x - (VIEW_W / 2) / zoom,
+    x1: state.cam.x + (VIEW_W / 2) / zoom,
+    y0: state.cam.y - 407 / zoom,
+    y1: state.cam.y + (VIEW_H - 407) / zoom,
+  };
+  // Label layer: name pills are culled against the HUD and the lifted
+  // flap in screen space, then drawn above the world sprites.
+  const flap = flapGeometry(state);
+  const toScreen = (pt) => ({
+    x: (pt.x - state.cam.x) * zoom + VIEW_W / 2,
+    y: (pt.y - state.cam.y) * zoom + 407,
+  });
+  const flapPolygon = flap
+    ? [flap.b1, flap.at(0.5, flap.halfBase + 32), flap.t1, flap.tip, flap.t2, flap.at(0.5, -flap.halfBase - 32), flap.b2].map(toScreen)
+    : null;
+  // The courier and the ridden vehicle are occluders too: a name pill
+  // moves aside instead of hiding behind the hero.
+  const hero = state.mode === 'crane'
+    ? { x: state.player.x - 185, y: state.player.y - 258, w: 370, h: 298 }
+    : state.mode === 'foot'
+      ? { x: state.player.x - 58, y: state.player.y - 198, w: 116, h: 202 }
+      : { x: state.player.x - 125, y: state.player.y - 215, w: 250, h: 220 };
+  const heroScreen = {
+    x: (hero.x - state.cam.x) * zoom + VIEW_W / 2,
+    y: (hero.y - state.cam.y) * zoom + 407,
+    w: hero.w * zoom, h: hero.h * zoom,
+  };
+  const labels = createLabelLayer(state.cam, [...hudOccluders(ctx, state), heroScreen], flapPolygon);
+  ctx.save();
+  ctx.translate(VIEW_W / 2, 407);
+  ctx.scale(zoom, zoom);
+  ctx.translate(-state.cam.x, -state.cam.y);
+  drawSheet(ctx, state, view, labels);
+  drawCreaseLines(ctx, state);
+  drawSealedWalls(ctx, state, labels);
+  drawRouteLine(ctx, state);
+  const inView = (x, y, m = 190) => x > view.x0 - m && x < view.x1 + m && y > view.y0 - m && y < view.y1 + m;
+  const entities = [];
+  for (const g of GATES) if (inView(g.x, g.y)) entities.push({ y: g.y, draw: () => drawGate(ctx, g, state.folded.has(g.pair), nearestGate() === g, state.time, labels) });
+  for (const l of LANDMARKS) if (inView(l.x, l.y)) entities.push({ y: l.y + 30, draw: () => drawLandmark(ctx, l, state.time, l === state.objective, labels) });
+  for (const npc of state.npcs) if (inView(npc.x, npc.y)) {
+    entities.push({ y: npc.y, draw: () => drawCourier(ctx, npc.x, npc.y, 0.92, npc.walkPhase, npc.facing, npc.coat, '#f2c230') });
   }
-}
-
-function render() {
-  drawSky(ctx, state);
-  drawTerrain(ctx, state);
-  drawRoute(ctx, state);
-  drawEntities(ctx, state);
-  drawParticles(ctx, state);
-  drawDarkness(ctx, state);
-  drawWeather(ctx, state);
-  if (state.overlay === 'map' || state.overlay === 'journal') {
-    // Overlay open: the world HUD (task card, minimap, progress, compass,
-    // bottom panels) stays hidden so no clipped fragments leak around the
-    // overlay panels; only the title strip remains as chrome.
-    if (state.overlay === 'map') drawFullMap(ctx, state);
-    else drawJournal(ctx, state);
-    drawTitleStrip(ctx, state);
+  // The three vehicles, each with its own name pill, parked or ridden.
+  const vehicleLabel = (text, x, y, priority = 86) => labels.add({
+    text, size: 16, priority,
+    fill: 'rgba(255,248,228,0.96)', color: '#2b2118',
+    anchors: [{ x, y }, { x, y: y - 190 }],
+  });
+  if (state.mode !== 'crane' && inView(state.vehicles.crane.x, state.vehicles.crane.y, 280)) {
+    entities.push({ y: state.vehicles.crane.y + 40, draw: () => drawCraneShape(ctx, state.vehicles.crane.x, state.vehicles.crane.y, 1.3, state.time, false) });
+    vehicleLabel('Paper crane', state.vehicles.crane.x, state.vehicles.crane.y + 108);
+  }
+  if (state.mode !== 'cart' && inView(state.vehicles.cart.x, state.vehicles.cart.y, 260)) {
+    entities.push({ y: state.vehicles.cart.y, draw: () => drawInkCart(ctx, state.vehicles.cart.x, state.vehicles.cart.y, 1.28, state.time, false) });
+    vehicleLabel('Ink cart', state.vehicles.cart.x, state.vehicles.cart.y + 42);
+  }
+  if (state.mode !== 'wheel' && inView(state.vehicles.wheel.x, state.vehicles.wheel.y, 260)) {
+    entities.push({ y: state.vehicles.wheel.y, draw: () => drawCompassWheel(ctx, state.vehicles.wheel.x, state.vehicles.wheel.y, 1.28, state.time, false) });
+    vehicleLabel('Compass wheel', state.vehicles.wheel.x, state.vehicles.wheel.y + 42);
+  }
+  entities.sort((a, b) => a.y - b.y);
+  for (const e of entities) e.draw();
+  // The lifted flap rides above the sheet; the courier stays in front.
+  drawFoldFlap(ctx, state, labels);
+  drawTargetPin(ctx, state.objective.x, state.objective.y, state.time);
+  const p = state.player;
+  // Pigeons overhead, letters under their wings, below the label layer.
+  for (const bird of state.pigeons) {
+    const a = state.time * bird.speed + bird.phase;
+    const bx = p.x + Math.cos(a) * bird.radius * 2.6;
+    const by = p.y - 270 + Math.sin(a * 1.3) * 60;
+    if (inView(bx, by, 90)) drawPigeon(ctx, bx, by, bird.s * 0.8, state.time, bird.phase);
+  }
+  if (state.mode === 'crane') vehicleLabel('Paper crane', p.x, p.y + 62, 88);
+  if (state.mode === 'cart') vehicleLabel('Ink cart', p.x, p.y + 42, 88);
+  if (state.mode === 'wheel') vehicleLabel('Compass wheel', p.x, p.y + 42, 88);
+  labels.draw(ctx);
+  if (state.mode === 'crane') {
+    drawCraneShape(ctx, p.x, p.y - 72, 1.38, state.time, true, p.walkPhase, p.facing);
+  } else if (state.mode === 'cart') {
+    drawInkCart(ctx, p.x, p.y, 1.3, state.time, true, p.walkPhase, p.facing);
+  } else if (state.mode === 'wheel') {
+    drawCompassWheel(ctx, p.x, p.y, 1.3, state.time, true, p.walkPhase, p.facing);
   } else {
-    drawHud(ctx, state);
+    drawCourier(ctx, p.x, p.y, 1.45, p.walkPhase, p.facing, '#2e6f6a', '#c0392b');
   }
+  ctx.restore();
+  // Paper day cycle tint: dawn gold, dusk amber, night indigo.
+  const c = state.clock;
+  let tint = null;
+  if (c > 0.68 && c < 0.88) tint = 'rgba(232,120,50,' + (0.2 * Math.sin((c - 0.68) / 0.2 * Math.PI)) + ')';
+  else if (c >= 0.88 || c < 0.1) tint = 'rgba(29,39,80,0.24)';
+  else if (c < 0.2) tint = 'rgba(242,194,48,0.1)';
+  if (tint) { ctx.fillStyle = tint; ctx.fillRect(0, 73, VIEW_W, VIEW_H - 127); }
+  drawHud(ctx, state);
 }
 
-let lastTimestamp = performance.now();
-let statusTimer = 0;
-function frame(timestamp) {
-  const dt = clamp((timestamp - lastTimestamp) / 1000, 0, 0.05);
-  lastTimestamp = timestamp;
-  update(dt);
-  render();
-  statusTimer -= dt;
-  if (statusTimer <= 0) {
-    statusTimer = 1.2;
-    const errand = state.errand;
-    statusLine.textContent = `Beaconfall Atlas. ${state.districtName}. `
-      + `${state.lit.size} of 18 beacons lit. `
-      + (errand ? `Errand: ${errand.title}.` : 'All errands complete.');
+// ---- deterministic screenshot setups --------------------------------------
+function deliveryToDistrict(district) {
+  const idx = DELIVERIES.findIndex((d) => LANDMARKS[d.to].district === district);
+  return idx === -1 ? 0 : idx;
+}
+function applyShot(name) {
+  state.frozen = true;
+  state.time = 12.35;
+  // Park NPC couriers in far districts so screenshot labels stay readable;
+  // two remain visible at the frame edges as living-world proof.
+  state.npcs.forEach((npc, i) => {
+    npc.x = 2050 + (i % 4) * 130;
+    npc.y = 180 + Math.floor(i / 4) * 150;
+  });
+  const gateIn = (pair, district) => GATES.find((g) => g.pair === pair && g.district === district);
+  if (name === 'cover') {
+    // Cream Envelope (5) folded onto Indigo Stamp (10), flap well lifted,
+    // courier and paper crane large and clear of filler props.
+    state.folded = new Set([10]);
+    state.foldAnim = { pair: 10, t: 0.72, dir: 1 };
+    const gate = gateIn(10, 5);
+    state.player.x = gate.x - 300;
+    state.player.y = gate.y + 62;
+    state.player.walkPhase = 2.1;
+    state.vehicles.crane = { x: gate.x - 485, y: gate.y + 175 };
+    state.vehicles.cart = { x: 320, y: 1300 };
+    state.vehicles.wheel = { x: 2240, y: 260 };
+    state.pigeons = state.pigeons.slice(0, 6);
+    state.purse = 148; state.done = 9; state.foldCount = 3;
+    setDelivery(deliveryToDistrict(10), 'deliver');
+    state.cam = { x: gate.x - 40, y: gate.y + 55, zoom: 0.97 };
+    state.clock = 0.34; state.dayLabel = 'Morning';
+    showBanner('FOLDED! Far cities now touch', 999);
+    state.prompt = 'E step through the crease   ·   F unfold';
+  } else if (name === 'map') {
+    state.folded = new Set([10, 0]);
+    state.player.x = 835; state.player.y = 925;
+    state.purse = 148; state.done = 9; state.foldCount = 3;
+    setDelivery(deliveryToDistrict(11), 'deliver');
+    state.mapOpen = true;
+  } else if (name === 'travel') {
+    // Riding the paper crane over Coral Origami; ink cart and compass
+    // wheel wait far apart below, each with its own name pill, so the
+    // three vehicles never merge into one shape.
+    state.folded = new Set([11]);
+    const roost = LANDMARKS.find((l) => l.name === 'Paper Crane Roost');
+    state.player.x = roost.x + 215;
+    state.player.y = roost.y + 272;
+    state.player.walkPhase = 1.4;
+    state.mode = 'crane';
+    state.vehicles.cart = { x: roost.x - 450, y: roost.y + 365 };
+    state.vehicles.wheel = { x: roost.x + 475, y: roost.y + 420 };
+    state.pigeons = state.pigeons.slice(0, 5);
+    state.purse = 132; state.done = 8; state.foldCount = 2;
+    setDelivery(deliveryToDistrict(9), 'deliver');
+    state.cam = { x: roost.x + 5, y: roost.y + 175, zoom: 0.94 };
+    state.clock = 0.46; state.dayLabel = 'Morning';
+    state.prompt = '2 Paper crane glider — sealed creases pass far below';
+  } else if (name === 'fold') {
+    // Mustard Fields (0) folding onto Amber Ledger (11) at dusk, just paid.
+    state.folded = new Set([0, 10]);
+    state.foldAnim = { pair: 0, t: 0.68, dir: 1 };
+    const gate = gateIn(0, 0);
+    state.player.x = gate.x - 235;
+    state.player.y = gate.y + 72;
+    state.player.walkPhase = 3.4;
+    // Vehicles parked far away: this shot is the flap and the courier.
+    state.vehicles.crane = { x: 2240, y: 1240 };
+    state.vehicles.cart = { x: 2240, y: 260 };
+    state.vehicles.wheel = { x: 320, y: 1300 };
+    state.pigeons = state.pigeons.slice(0, 6);
+    state.purse = 176; state.done = 10; state.foldCount = 4;
+    setDelivery(deliveryToDistrict(11), 'pickup');
+    state.cam = { x: gate.x + 115, y: gate.y + 95, zoom: 0.9 };
+    state.clock = 0.78; state.dayLabel = 'Dusk';
+    showBanner('Delivery complete! +24 stamps — the fold paid its bonus', 999);
+    state.prompt = 'F unfold   ·   E step through to Amber Ledger';
   }
+  recomputeRoute();
+}
+
+load();
+if (shot) applyShot(shot);
+else {
+  setDelivery(state.deliveryIndex, state.stage);
+  showBanner('Welcome to CREASEBOUND — collect the ' + state.delivery.parcel + ' at ' + state.objective.name, 6);
+}
+window.__creasebound = state;
+
+let last = performance.now();
+function frame(now) {
+  const dt = Math.min(0.05, (now - last) / 1000);
+  last = now;
+  if (!state.frozen && !state.mapOpen) update(dt);
+  else if (!state.frozen) state.time += dt;
+  draw();
   requestAnimationFrame(frame);
 }
 requestAnimationFrame(frame);
-
-// A handle for play-testing tools; the game itself never reads it.
-window.__beaconfall = state;
-void TILE_KIND;

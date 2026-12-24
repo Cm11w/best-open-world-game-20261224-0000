@@ -1,98 +1,54 @@
-// Procedural WebAudio: footsteps, a bicycle bell, water, the beacon chord
-// and a soft wind-and-birds ambience. No audio files; starts on first input.
-
-export function createAudio() {
-  let ctx = null;
-  let master = null;
-  let ambienceStarted = false;
-
-  function ensure() {
-    if (ctx) {
-      if (ctx.state === 'suspended') ctx.resume();
-      return true;
-    }
-    const AudioCtor = window.AudioContext || window.webkitAudioContext;
-    if (!AudioCtor) return false;
-    ctx = new AudioCtor();
-    master = ctx.createGain();
-    master.gain.value = 0.5;
-    master.connect(ctx.destination);
-    return true;
+// Procedural WebAudio: paper rustle, fold whoosh, delivery chime, crane
+// wingbeats. No audio files, nothing loaded. Starts on first interaction.
+let ctx = null;
+function ensure() {
+  if (!ctx && typeof window !== 'undefined' && window.AudioContext) {
+    ctx = new window.AudioContext();
   }
-
-  function tone(freq, seconds, type = 'sine', gain = 0.16, slideTo = null, delay = 0) {
-    if (!ensure()) return;
-    const start = ctx.currentTime + delay;
-    const osc = ctx.createOscillator();
-    const env = ctx.createGain();
-    osc.type = type;
-    osc.frequency.setValueAtTime(freq, start);
-    if (slideTo) osc.frequency.exponentialRampToValueAtTime(slideTo, start + seconds);
-    env.gain.setValueAtTime(0, start);
-    env.gain.linearRampToValueAtTime(gain, start + 0.015);
-    env.gain.exponentialRampToValueAtTime(0.0001, start + seconds);
-    osc.connect(env).connect(master);
-    osc.start(start);
-    osc.stop(start + seconds + 0.05);
-  }
-
-  function noise(seconds, gain = 0.08, filterFreq = 900, delay = 0) {
-    if (!ensure()) return;
-    const start = ctx.currentTime + delay;
-    const buffer = ctx.createBuffer(1, Math.max(1, ctx.sampleRate * seconds), ctx.sampleRate);
-    const data = buffer.getChannelData(0);
-    for (let i = 0; i < data.length; i++) data[i] = (Math.random() * 2 - 1) * (1 - i / data.length);
-    const source = ctx.createBufferSource();
-    source.buffer = buffer;
-    const filter = ctx.createBiquadFilter();
-    filter.type = 'lowpass';
-    filter.frequency.value = filterFreq;
-    const env = ctx.createGain();
-    env.gain.value = gain;
-    source.connect(filter).connect(env).connect(master);
-    source.start(start);
-  }
-
-  return {
-    unlock() {
-      if (!ensure() || ambienceStarted) return;
-      ambienceStarted = true;
-      // Wind: looped filtered noise breathing slowly.
-      const buffer = ctx.createBuffer(1, ctx.sampleRate * 3, ctx.sampleRate);
-      const data = buffer.getChannelData(0);
-      let last = 0;
-      for (let i = 0; i < data.length; i++) {
-        last = last * 0.98 + (Math.random() * 2 - 1) * 0.02;
-        data[i] = last * 3;
-      }
-      const source = ctx.createBufferSource();
-      source.buffer = buffer;
-      source.loop = true;
-      const filter = ctx.createBiquadFilter();
-      filter.type = 'lowpass';
-      filter.frequency.value = 420;
-      const gain = ctx.createGain();
-      gain.gain.value = 0.05;
-      const lfo = ctx.createOscillator();
-      lfo.frequency.value = 0.07;
-      const lfoGain = ctx.createGain();
-      lfoGain.gain.value = 0.025;
-      lfo.connect(lfoGain).connect(gain.gain);
-      source.connect(filter).connect(gain).connect(master);
-      source.start();
-      lfo.start();
-    },
-    step(onRoad) { noise(0.07, onRoad ? 0.05 : 0.035, onRoad ? 1400 : 700); },
-    splash() { noise(0.28, 0.09, 1100); },
-    bell() { tone(1568, 0.5, 'sine', 0.12); tone(2093, 0.35, 'sine', 0.07, null, 0.02); },
-    beaconChord() {
-      [261.6, 329.6, 392, 523.3].forEach((freq, i) => tone(freq, 1.6, 'triangle', 0.13, null, i * 0.12));
-      noise(1.1, 0.05, 600, 0.1);
-    },
-    errandDone() { [523.3, 659.3, 784].forEach((freq, i) => tone(freq, 0.4, 'triangle', 0.12, null, i * 0.09)); },
-    discover() { tone(880, 0.35, 'sine', 0.09, 1318); },
-    routeSet() { tone(659.3, 0.14, 'sine', 0.07, 880); },
-    denied() { tone(196, 0.22, 'square', 0.05, 147); },
-    mount() { tone(392, 0.16, 'triangle', 0.1, 523.3); },
-  };
+  if (ctx && ctx.state === 'suspended') ctx.resume();
+  return ctx;
 }
+function tone(freq, dur, type, gain, slideTo) {
+  const ac = ensure();
+  if (!ac) return;
+  const osc = ac.createOscillator();
+  const g = ac.createGain();
+  osc.type = type;
+  osc.frequency.setValueAtTime(freq, ac.currentTime);
+  if (slideTo) osc.frequency.exponentialRampToValueAtTime(slideTo, ac.currentTime + dur);
+  g.gain.setValueAtTime(gain, ac.currentTime);
+  g.gain.exponentialRampToValueAtTime(0.0001, ac.currentTime + dur);
+  osc.connect(g).connect(ac.destination);
+  osc.start();
+  osc.stop(ac.currentTime + dur);
+}
+function rustle(dur, gain) {
+  const ac = ensure();
+  if (!ac) return;
+  const len = Math.floor(ac.sampleRate * dur);
+  const buffer = ac.createBuffer(1, len, ac.sampleRate);
+  const data = buffer.getChannelData(0);
+  for (let i = 0; i < len; i++) data[i] = (Math.random() * 2 - 1) * (1 - i / len);
+  const src = ac.createBufferSource();
+  src.buffer = buffer;
+  const filter = ac.createBiquadFilter();
+  filter.type = 'bandpass';
+  filter.frequency.setValueAtTime(900, ac.currentTime);
+  filter.frequency.exponentialRampToValueAtTime(2600, ac.currentTime + dur);
+  const g = ac.createGain();
+  g.gain.setValueAtTime(gain, ac.currentTime);
+  g.gain.exponentialRampToValueAtTime(0.0001, ac.currentTime + dur);
+  src.connect(filter).connect(g).connect(ac.destination);
+  src.start();
+}
+export const sfx = {
+  unlock() { ensure(); },
+  step() { rustle(0.07, 0.05); },
+  fold() { rustle(0.7, 0.22); tone(180, 0.7, 'sine', 0.08, 520); },
+  unfold() { rustle(0.5, 0.16); tone(520, 0.5, 'sine', 0.06, 190); },
+  pickup() { tone(660, 0.14, 'triangle', 0.12); tone(880, 0.18, 'triangle', 0.1); },
+  delivered() { [523, 659, 784, 1046].forEach((f, i) => setTimeout(() => tone(f, 0.32, 'triangle', 0.13), i * 95)); },
+  gate() { tone(392, 0.25, 'sine', 0.1, 784); rustle(0.3, 0.1); },
+  sealed() { tone(140, 0.22, 'square', 0.05, 110); },
+  wing() { rustle(0.18, 0.07); },
+};

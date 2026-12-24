@@ -1,69 +1,44 @@
-// The 27 named landmarks (3 per district) and the 18 beacons (2 per
-// district). Every beacon owns one sunken road: relight the beacon and that
-// road rises out of the water, tile by tile, and stays raised.
+// 36 named paper landmarks, exactly three pop-ups per district. Each has a
+// kind the sprite renderer draws as folded card: pencil, stamp, inkwell...
+import { districtOrigin, DISTRICT_W, DISTRICT_H } from './districts.js';
 
-import { DISTRICTS, districtCenter } from './districts.js';
-
-// [name, kind, dx, dy] from the district centre. Kind drives the sprite.
-const LANDMARK_TABLE = [
-  [['Aurora Observatory', 'dome', -11, -9], ['Frostbell Tower', 'tower', 9, -12], ['Icefall Arch', 'arch', -2, 13]],
-  [['Giant Elderpine', 'giantTree', -12, -8], ['Owlwatch Lodge', 'lodge', 11, -11], ['Mossgate Ruin', 'arch', 2, 13]],
-  [['Basalt Gate', 'gate', -11, -10], ['Ember Forge', 'forge', 11, -9], ['Obsidian Spire', 'spire', 0, 12]],
-  [['Sunstep Terraces', 'terraces', -12, -9], ['Aqueduct of Bells', 'aqueduct', 10, -12], ['Terraced Granary', 'lodge', 1, 13]],
-  [['Windmill of Low Clouds', 'windmill', -13, -9], ['Bellflower Tower', 'tower', 12, -11], ['Giant Storytree', 'giantTree', 13, 11]],
-  [['Cider Press Hall', 'lodge', -12, -10], ['Blossom Shrine', 'shrine', 11, -9], ['Pear Lantern Arch', 'arch', 0, 13]],
-  [['Reedlight Chapel', 'chapel', -11, -10], ['Frog King Statue', 'statue', 11, -11], ['Sunken Bell', 'bell', 2, 12]],
-  [['Beaconfall Lighthouse', 'lighthouse', -13, -8], ['Tide Market', 'market', 10, -12], ['Gullwing Pier', 'pier', 4, 9]],
-  [['Sailcart Depot', 'depot', -12, -10], ['Mirage Well', 'well', 11, -9], ['Sundial of Embers', 'sundial', 0, 13]],
+// [district, name, kind] — three per district, in district order.
+const TABLE = [
+  [0, 'Giant Pencil', 'pencil'], [0, 'Wheat Sheaf Press', 'press'], [0, 'Sun Dial Card', 'compass'],
+  [1, 'Chimney Row Hall', 'hall'], [1, 'Rust Roof Arcade', 'arcade'], [1, 'Brick Fold Tower', 'tower'],
+  [2, 'Inkwell Dome', 'inkwell'], [2, 'Teal Blot Gardens', 'garden'], [2, 'Fountain Pen Pier', 'pen'],
+  [3, 'Plum Printing Press', 'press'], [3, 'Violet Type Case', 'typecase'], [3, 'Chapter House', 'hall'],
+  [4, 'Postcard Pergola', 'arcade'], [4, 'Sage Stamp Garden', 'garden'], [4, 'Wish You Were Here Arch', 'arch'],
+  [5, 'Envelope Hall', 'envelope'], [5, 'Cream Letter Library', 'hall'], [5, 'Wax Seal Fountain', 'fountain'],
+  [6, 'Paper Crane Roost', 'crane'], [6, 'Coral Fold Theatre', 'theatre'], [6, 'Origami Kite Yard', 'kite'],
+  [7, 'Graph Paper Observatory', 'observatory'], [7, 'Ruler Bridge', 'ruler'], [7, 'Compass Rose Plaza', 'compass'],
+  [8, 'Margin Note Chapel', 'chapel'], [8, 'Olive Quill Tower', 'tower'], [8, 'Footnote Steps', 'steps'],
+  [9, 'Rose Carbon Copy Shop', 'shop'], [9, 'Duplicate Rose Arch', 'arch'], [9, 'Blush Blotter Hall', 'hall'],
+  [10, 'Stamp Arch', 'stamp'], [10, 'Indigo Post Office', 'postoffice'], [10, 'Scissor Gate', 'scissors'],
+  [11, 'Ledger Vault', 'vault'], [11, 'Amber Abacus Hall', 'hall'], [11, 'Thread Spool Tower', 'spool'],
+];
+const SPOTS = [
+  { fx: 0.27, fy: 0.38 }, { fx: 0.74, fy: 0.35 }, { fx: 0.50, fy: 0.74 },
 ];
 
-export const LANDMARKS = DISTRICTS.flatMap((district, di) => {
-  const centre = districtCenter(district);
-  return LANDMARK_TABLE[di].map(([name, kind, dx, dy], i) => ({
-    id: di * 3 + i,
+export const LANDMARKS = TABLE.slice(0, 36).map(([district, name, kind], i) => {
+  const slot = i % 3;
+  const o = districtOrigin(district);
+  // Slight per-district rotation of the three spots so no two districts match.
+  const spot = SPOTS[(slot + district) % 3];
+  return {
+    id: i,
+    district,
     name,
     kind,
-    district: district.id,
-    districtName: district.name,
-    x: centre.x + dx,
-    y: centre.y + dy,
-  }));
+    x: o.x + spot.fx * DISTRICT_W,
+    y: o.y + spot.fy * DISTRICT_H,
+  };
 });
 
-// [name, roadFrom, roadTo, beaconOffset] in world tiles. The road is the
-// straight line of sunken tiles between the two shore points.
-const BEACON_TABLE = [
-  ['Pondlight Beacon', [27, 34], [41, 34], [25, 32]],
-  ['Frostmirror Beacon', [34, 27], [34, 41], [32, 25]],
-  ['Pinewater Beacon', [76, 36], [92, 36], [74, 34]],
-  ['Owlpond Beacon', [84, 29], [84, 43], [82, 27]],
-  ['Basaltmere Beacon', [101, 40], [123, 40], [99, 38]],
-  ['Emberfall Beacon', [112, 31], [112, 49], [110, 29]],
-  ['Terracepool Beacon', [27, 62], [45, 62], [25, 60]],
-  ['Bellwater Beacon', [36, 55], [36, 69], [34, 53]],
-  ['Lowcloud Beacon', [57, 88], [87, 88], [55, 86]],
-  ['Storytree Beacon', [72, 78], [72, 99], [70, 76]],
-  ['Pearriver Beacon', [98, 64], [110, 64], [96, 62]],
-  ['Blossomford Beacon', [98, 84], [110, 84], [96, 82]],
-  ['Reedpool Beacon', [9, 112], [23, 112], [7, 110]],
-  ['Frogwater Beacon', [28, 128], [44, 128], [26, 126]],
-  ['Tidegate Beacon', [58, 134], [86, 134], [56, 132]],
-  ['Gullwing Beacon', [72, 125], [72, 140], [70, 123]],
-  ['Oasis Beacon', [115, 112], [129, 112], [113, 110]],
-  ['Mirage Beacon', [122, 106], [122, 118], [120, 104]],
-];
-
-export const BEACONS = BEACON_TABLE.map(([name, from, to, at], i) => ({
-  id: i,
-  name,
-  district: DISTRICTS[Math.floor(i / 2)].id,
-  districtName: DISTRICTS[Math.floor(i / 2)].name,
-  x: at[0],
-  y: at[1],
-  roadFrom: { x: from[0], y: from[1] },
-  roadTo: { x: to[0], y: to[1] },
-}));
-
-/** Beacons already burning when a fresh game starts, so the raised-road
- *  mechanic is visible from the first screen. */
-export const STARTING_LIT_BEACONS = [9, 2, 12, 15];
+export function landmarksIn(district) {
+  return LANDMARKS.filter((l) => l.district === district);
+}
+export function landmarkByName(name) {
+  return LANDMARKS.find((l) => l.name === name);
+}
