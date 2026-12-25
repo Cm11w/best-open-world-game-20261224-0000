@@ -1,85 +1,60 @@
-// Priority label layer for the world view. Sprites queue their name pills
-// here instead of drawing them inline; the layer then keeps only the labels
-// a player can actually read: a label is culled when it would sit under the
-// task card, minimap, banner, prompt or bottom bar, under the lifted fold
-// flap, clipped by the screen edge, or on top of a higher-priority label.
-// Each label may offer alternate anchor points (below, above, beside its
-// sprite) and the layer uses the first spot that survives, so important
-// names move aside instead of disappearing or being covered.
-import { INK, roundedRect } from './render-paper.js';
+// Priority label layer: labels are queued with a priority, then placed so
+// none overlap each other, none leave the frame, and none cover HUD zones
+// (quest card top-left, minimap top-right, title strip at the bottom).
+const HUD_ZONES = [
+  { x: 0, y: 0, w: 328, h: 158 },        // quest card
+  { x: 1280 - 242, y: 0, w: 242, h: 158 }, // minimap
+  { x: 360, y: 0, w: 560, h: 54 },         // travel pills, top centre
+  { x: 0, y: 800 - 68, w: 1280, h: 68 },   // title strip
+];
 
-function pointInPolygon(x, y, poly) {
-  let inside = false;
-  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
-    const xi = poly[i].x, yi = poly[i].y, xj = poly[j].x, yj = poly[j].y;
-    if ((yi > y) !== (yj > y) && x < ((xj - xi) * (y - yi)) / (yj - yi) + xi) inside = !inside;
+export class Labels {
+  constructor(ctx, zones = HUD_ZONES) {
+    this.ctx = ctx;
+    this.zones = zones;
+    this.queue = [];
   }
-  return inside;
-}
-function rectHitsPolygon(r, poly) {
-  const pts = [
-    { x: r.x, y: r.y }, { x: r.x + r.w, y: r.y },
-    { x: r.x, y: r.y + r.h }, { x: r.x + r.w, y: r.y + r.h },
-    { x: r.x + r.w / 2, y: r.y + r.h / 2 },
-    { x: r.x + r.w / 2, y: r.y }, { x: r.x + r.w / 2, y: r.y + r.h },
-    { x: r.x, y: r.y + r.h / 2 }, { x: r.x + r.w, y: r.y + r.h / 2 },
-  ];
-  return pts.some((p) => pointInPolygon(p.x, p.y, poly));
-}
-const overlaps = (a, b, pad = 0) =>
-  a.x - pad < b.x + b.w && b.x - pad < a.x + a.w &&
-  a.y - pad < b.y + b.h && b.y - pad < a.y + a.h;
 
-// cam: {x, y, zoom}; occluders: screen-space rects (HUD); flapPolygon:
-// screen-space points of the lifted flap, or null. World labels are drawn
-// while the canvas is under the camera transform, so anchors are world
-// coordinates and sizes are world units; culling is done in screen space.
-export function createLabelLayer(cam, occluders, flapPolygon) {
-  const queued = [];
-  const toScreen = (x, y) => ({
-    x: (x - cam.x) * cam.zoom + 640,
-    y: (y - cam.y) * cam.zoom + 407,
-  });
-  return {
-    // label: {text, anchors: [{x, y}...] centre points in world coords,
-    // size, fill, color, priority, exemptFlap}
-    add(label) { queued.push(label); },
-    draw(ctx) {
-      const kept = [];
-      const ordered = queued
-        .map((label, i) => ({ label, i }))
-        .sort((a, b) => (b.label.priority - a.label.priority) || (a.i - b.i));
-      for (const { label } of ordered) {
-        ctx.font = '800 ' + label.size + 'px Georgia, serif';
-        const w = ctx.measureText(label.text).width + 22;
-        const h = label.size + 11;
-        for (const anchor of label.anchors) {
-          const c = toScreen(anchor.x, anchor.y);
-          const rect = {
-            x: c.x - (w * cam.zoom) / 2, y: c.y - (h * cam.zoom) / 2,
-            w: w * cam.zoom, h: h * cam.zoom,
-          };
-          // Fully on screen, clear of HUD, clear of the flap, and clear of
-          // every label already kept at a higher priority.
-          if (rect.x < 5 || rect.y < 5 || rect.x + rect.w > 1275 || rect.y + rect.h > 795) continue;
-          if (occluders.some((o) => overlaps(rect, o, 3))) continue;
-          if (flapPolygon && !label.exemptFlap && rectHitsPolygon(rect, flapPolygon)) continue;
-          if (kept.some((k) => overlaps(rect, k.rect, 5))) continue;
-          kept.push({ label, anchor, rect, w, h });
-          break;
-        }
+  add(x, y, text, priority = 1, size = 17, accent = false, tone = '') {
+    this.queue.push({ x, y, text, priority, size, accent, tone });
+  }
+
+  draw() {
+    const { ctx } = this;
+    const placed = [];
+    const items = [...this.queue].sort((a, b) => b.priority - a.priority);
+    for (const item of items) {
+      ctx.font = `700 ${item.size}px Georgia, 'Times New Roman', serif`;
+      const w = ctx.measureText(item.text).width + 26;
+      const h = item.size + 16;
+      let x = Math.max(10, Math.min(1280 - w - 10, item.x - w / 2));
+      let y = Math.max(10, Math.min(800 - 78 - h, item.y - h / 2));
+      // Nudge downward/upward until clear of HUD zones and earlier labels.
+      for (let tries = 0; tries < 24; tries += 1) {
+        const box = { x, y, w, h };
+        const hit = [...this.zones, ...placed].some((z) => (
+          box.x < z.x + z.w && box.x + box.w > z.x && box.y < z.y + z.h && box.y + box.h > z.y
+        ));
+        if (!hit) break;
+        y += h + 6;
+        if (y > 800 - 78 - h) { y = 10; x += 14; }
       }
-      // Draw lowest priority first so the important pills sit on top.
-      for (const { label, anchor, w, h } of kept.slice().reverse()) {
-        ctx.font = '800 ' + label.size + 'px Georgia, serif';
-        ctx.fillStyle = label.fill;
-        roundedRect(ctx, anchor.x - w / 2, anchor.y - h / 2, w, h, 8);
-        ctx.fill();
-        ctx.strokeStyle = INK; ctx.lineWidth = 2; ctx.stroke();
-        ctx.fillStyle = label.color;
-        ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-        ctx.fillText(label.text, anchor.x, anchor.y + 1);
-      }
-    },
-  };
+      placed.push({ x, y, w, h });
+      ctx.save();
+      const red = item.tone === 'red';
+      ctx.fillStyle = red ? 'rgba(96,18,24,0.92)' : 'rgba(16,20,38,0.82)';
+      ctx.strokeStyle = red ? '#ff7a7a' : item.accent ? '#f2b544' : 'rgba(240,220,180,0.55)';
+      ctx.lineWidth = item.accent || red ? 2.2 : 1.2;
+      ctx.beginPath();
+      ctx.roundRect(x, y, w, h, h / 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = red ? '#ffd9d9' : item.accent ? '#ffd98a' : '#f4ead2';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(item.text, x + w / 2, y + h / 2 + 1);
+      ctx.restore();
+    }
+    this.queue = [];
+  }
 }

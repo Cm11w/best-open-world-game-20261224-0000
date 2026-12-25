@@ -1,239 +1,191 @@
-// Heads-up display: title strip with the mechanic and the counts, the
-// delivery task card, the always-on paper minimap with route and creases,
-// travel-mode pills, purse, banner and context prompt.
-import { DISTRICTS, WORLD_W, WORLD_H, districtAt } from './districts.js';
-import { LANDMARKS } from './landmarks.js';
-import { FOLD_PAIRS, GATES } from './folds.js';
-import { TRAVEL_MODES } from './travel.js';
-import { INK, roundedRect } from './render-paper.js';
+// Heads-up display: quest card, purse, travel pills, minimap and the title
+// strip that carries the counts. Drawn in screen space over the world.
+import { TRAVEL } from './travel.js';
+import { townMapPos } from './giants.js';
+import { bridgeOpen } from './bridges.js';
 
-export const VIEW_W = 1280;
-export const VIEW_H = 800;
+export const TITLE = 'TITANSTEP';
+export const COUNTS_LINE = '14 giant towns · 42 landmarks · 28 hand-bridges · 84 errands · 4 ways to travel';
 
-function pill(ctx, x, y, w, h, fill, strokeWidth = 2.5) {
+function panel(ctx, x, y, w, h, fill = 'rgba(16,20,38,0.86)') {
+  ctx.save();
   ctx.fillStyle = fill;
-  roundedRect(ctx, x, y, w, h, 11);
+  ctx.strokeStyle = 'rgba(242,181,84,0.65)';
+  ctx.lineWidth = 1.6;
+  ctx.beginPath();
+  ctx.roundRect(x, y, w, h, 14);
   ctx.fill();
-  ctx.strokeStyle = INK;
-  ctx.lineWidth = strokeWidth;
   ctx.stroke();
+  ctx.restore();
 }
 
-export function drawTitleStrip(ctx) {
-  ctx.fillStyle = '#2b2118';
-  ctx.fillRect(0, 0, VIEW_W, 68);
-  ctx.fillStyle = '#c0392b';
-  ctx.fillRect(0, 68, VIEW_W, 5);
-  ctx.textBaseline = 'middle';
+export function drawQuestCard(ctx, state) {
+  const { errand, carrying, purse, delivered } = state;
+  panel(ctx, 14, 14, 302, 132);
+  ctx.save();
   ctx.textAlign = 'left';
-  ctx.fillStyle = '#fff6e0';
-  ctx.font = '900 37px Georgia, serif';
-  ctx.fillText('CREASEBOUND', 22, 36);
-  ctx.fillStyle = '#f2c230';
-  ctx.font = 'italic 700 19px Georgia, serif';
-  ctx.fillText('Fold the paper continent so far cities touch', 322, 27);
-  ctx.fillStyle = '#e8dcc0';
-  ctx.font = '700 15.5px Georgia, serif';
-  ctx.fillText('Press F at a crease gate: two far districts fold together, one road seals shut', 322, 52);
+  ctx.fillStyle = '#f2b544';
+  ctx.font = '700 13.5px Georgia, serif';
+  ctx.fillText(carrying ? 'ERRAND · CARRYING' : 'ERRAND · COLLECT', 30, 38);
+  ctx.fillStyle = '#f4ead2';
+  ctx.font = '700 21px Georgia, serif';
+  const head = errand ? `${errand.parcel}` : 'All errands done';
+  ctx.fillText(head[0].toUpperCase() + head.slice(1), 30, 64);
+  ctx.font = '400 15.5px Georgia, serif';
+  ctx.fillStyle = '#d8cdb2';
+  if (errand) {
+    ctx.fillText(`from ${errand.fromName}`, 30, 88);
+    ctx.fillText(`to ${errand.toName}`, 30, 108);
+    ctx.fillStyle = '#ffd98a';
+    ctx.font = '700 15.5px Georgia, serif';
+    ctx.fillText(`reward ${errand.reward} · bridge bonus +${errand.bridgeBonus}`, 30, 130);
+  }
+  // Purse, top right of the card
   ctx.textAlign = 'right';
-  ctx.fillStyle = '#fff6e0';
-  ctx.font = '800 17px Georgia, serif';
-  ctx.fillText('12 districts · 36 landmarks · 24 crease gates', VIEW_W - 20, 26);
-  ctx.fillStyle = '#f2c230';
-  ctx.fillText('72 deliveries · 4 ways to travel', VIEW_W - 20, 52);
-}
-
-export function drawTaskCard(ctx, state) {
-  const d = state.delivery;
-  const from = LANDMARKS[d.from];
-  const to = LANDMARKS[d.to];
-  const x = 16, y = 88, w = 322, h = 132;
-  pill(ctx, x, y, w, h, 'rgba(255,248,228,0.97)');
-  ctx.fillStyle = '#c0392b';
-  roundedRect(ctx, x, y, w, 34, 11); ctx.fill();
-  ctx.fillRect(x, y + 22, w, 12);
-  ctx.fillStyle = '#fff6e0';
-  ctx.font = '900 17px Georgia, serif';
-  ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
-  ctx.fillText('✉ DELIVERY ' + (state.done + 1) + ' OF 72', x + 14, y + 18);
-  ctx.textAlign = 'right';
-  ctx.fillText(d.baseReward + ' stamps', x + w - 14, y + 18);
-  ctx.textAlign = 'left';
-  ctx.fillStyle = INK;
-  ctx.font = '800 18px Georgia, serif';
-  const stage = state.stage === 'pickup' ? 'Collect the ' : 'Deliver the ';
-  ctx.fillText(stage + d.parcel, x + 14, y + 56);
-  ctx.font = '700 15.5px Georgia, serif';
-  ctx.fillStyle = '#5a4632';
-  ctx.fillText(from.name + '  →  ' + to.name, x + 14, y + 82);
-  ctx.fillStyle = state.routeUsesFold ? '#c0392b' : '#2e6f6a';
-  ctx.font = '800 15px Georgia, serif';
-  const hint = state.routeUsesFold
-    ? 'Fold route — bonus stamps! (' + state.routeCost.toFixed(1) + ' steps)'
-    : 'Route ' + state.routeCost.toFixed(1) + ' steps · fold to shorten';
-  ctx.fillText(hint, x + 14, y + 108);
+  ctx.fillStyle = '#ffd98a';
+  ctx.font = '700 22px Georgia, serif';
+  ctx.fillText(`${purse}`, 300, 40);
+  ctx.font = '400 12px Georgia, serif';
+  ctx.fillStyle = '#d8cdb2';
+  ctx.fillText(`coins · ${delivered} delivered`, 300, 58);
+  ctx.restore();
 }
 
 export function drawMinimap(ctx, state) {
-  const w = 304, h = 210, x = VIEW_W - w - 16, y = 88;
-  pill(ctx, x, y, w, h, 'rgba(255,248,228,0.97)');
-  ctx.fillStyle = INK;
-  ctx.font = '900 15px Georgia, serif';
-  ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
-  ctx.fillText('PAPER MAP', x + 12, y + 17);
-  ctx.textAlign = 'right';
-  ctx.fillStyle = '#c0392b';
-  ctx.fillText('M = full map', x + w - 12, y + 17);
-  const mx = x + 12, my = y + 32, mw = w - 24, mh = h - 46;
-  const sx = mw / WORLD_W, sy = mh / WORLD_H;
-  for (const d of DISTRICTS) {
-    const cx = mx + (d.id % 4) * (mw / 4);
-    const cy = my + Math.floor(d.id / 4) * (mh / 3);
-    ctx.fillStyle = d.paper;
-    ctx.fillRect(cx + 1, cy + 1, mw / 4 - 2, mh / 3 - 2);
-    ctx.strokeStyle = 'rgba(43,33,24,0.5)';
-    ctx.lineWidth = 1.2;
-    ctx.strokeRect(cx + 1, cy + 1, mw / 4 - 2, mh / 3 - 2);
-    ctx.fillStyle = d.ink;
-    ctx.font = '800 9.5px Georgia, serif';
-    ctx.textAlign = 'center';
-    const words = d.name.split(' ');
-    ctx.fillText(words[0], cx + mw / 8, cy + 11);
-    if (words[1]) ctx.fillText(words.slice(1).join(' '), cx + mw / 8, cy + 22);
-  }
-  // Crease lines: faint for every pair, bold red where folded.
-  for (const pair of FOLD_PAIRS) {
-    const ga = GATES.find((g) => g.pair === pair.id && g.district === pair.a);
-    const gb = GATES.find((g) => g.pair === pair.id && g.district === pair.b);
-    const folded = state.folded.has(pair.id);
-    ctx.strokeStyle = folded ? '#c0392b' : 'rgba(192,57,43,0.28)';
-    ctx.lineWidth = folded ? 3 : 1.4;
-    ctx.setLineDash([5, 4]);
+  const { giants, bridges, route, playerTown, destTown } = state;
+  const x0 = 1280 - 230;
+  const y0 = 14;
+  const w = 216;
+  const h = 132;
+  panel(ctx, x0, y0, w, h);
+  const px = (mx) => x0 + 12 + (mx / 1000) * (w - 24);
+  const py = (my) => y0 + 28 + ((my - 270) / 420) * (h - 42);
+  ctx.save();
+  ctx.fillStyle = '#f2b544';
+  ctx.font = '700 13px Georgia, serif';
+  ctx.textAlign = 'left';
+  ctx.fillText('CHART OF GIANTS · M', x0 + 12, y0 + 20);
+  // Bridges: gold when clasped, faint dashes when apart
+  for (const b of bridges) {
+    const a = townMapPos(giants[b.a]);
+    const c = townMapPos(giants[b.b]);
+    const open = bridgeOpen(b, giants);
+    ctx.strokeStyle = open ? 'rgba(242,181,84,0.9)' : 'rgba(180,190,215,0.28)';
+    ctx.lineWidth = open ? 2.4 : 1.2;
+    ctx.setLineDash(open ? [] : [4, 5]);
     ctx.beginPath();
-    ctx.moveTo(mx + ga.x * sx, my + ga.y * sy);
-    ctx.lineTo(mx + gb.x * sx, my + gb.y * sy);
+    ctx.moveTo(px(a.x), py(a.y));
+    ctx.lineTo(px(c.x), py(c.y));
     ctx.stroke();
   }
   ctx.setLineDash([]);
-  // Route dots.
-  const pts = [{ x: state.player.x, y: state.player.y }, ...state.route.points];
-  ctx.strokeStyle = '#1d4e89';
-  ctx.lineWidth = 3.4;
-  ctx.setLineDash([1, 7]);
-  ctx.lineCap = 'round';
-  ctx.beginPath();
-  pts.forEach((p, i) => {
-    const px = mx + p.x * sx, py = my + p.y * sy;
-    if (i === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+  // Planned route over the top, thick teal so it never reads as a bridge
+  if (route && route.towns.length > 1) {
+    ctx.strokeStyle = '#2ee6c8';
+    ctx.lineWidth = 4;
+    ctx.beginPath();
+    route.towns.forEach((townId, i) => {
+      const p = townMapPos(giants[townId]);
+      if (i === 0) ctx.moveTo(px(p.x), py(p.y)); else ctx.lineTo(px(p.x), py(p.y));
+    });
+    ctx.stroke();
+  }
+  giants.forEach((g, i) => {
+    const p = townMapPos(g);
+    ctx.fillStyle = i === destTown ? '#ff9a5c' : i === playerTown ? '#7ae0c3' : '#e8d9b0';
+    ctx.beginPath();
+    ctx.arc(px(p.x), py(p.y), i === destTown || i === playerTown ? 5.4 : 3.6, 0, Math.PI * 2);
+    ctx.fill();
   });
-  ctx.stroke();
-  ctx.setLineDash([]);
-  // Target star and player dot.
-  const target = state.objective;
-  ctx.fillStyle = '#c0392b';
-  ctx.font = '900 19px Georgia, serif';
-  ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-  ctx.fillText('★', mx + target.x * sx, my + target.y * sy);
-  ctx.fillStyle = '#fffdf4';
-  ctx.beginPath(); ctx.arc(mx + state.player.x * sx, my + state.player.y * sy, 7, 0, Math.PI * 2); ctx.fill();
-  ctx.strokeStyle = INK; ctx.lineWidth = 2.4; ctx.stroke();
-  ctx.fillStyle = '#c0392b';
-  ctx.beginPath(); ctx.arc(mx + state.player.x * sx, my + state.player.y * sy, 3.4, 0, Math.PI * 2); ctx.fill();
+  ctx.restore();
 }
 
-export function drawBottomBar(ctx, state) {
-  const y = VIEW_H - 54;
-  ctx.fillStyle = 'rgba(43,33,24,0.94)';
-  ctx.fillRect(0, y, VIEW_W, 54);
-  ctx.fillStyle = '#c0392b';
-  ctx.fillRect(0, y, VIEW_W, 4);
-  ctx.textBaseline = 'middle';
-  ctx.textAlign = 'left';
-  ctx.fillStyle = '#e8dcc0';
+export function drawTravelPills(ctx, activeMode) {
+  // Top-centre row, clear of the giants' feet and the title strip
+  ctx.save();
   ctx.font = '700 15px Georgia, serif';
-  ctx.fillText('WASD move · click route · E use · F fold · M map', 18, y + 29);
-  // Travel pills.
-  let px = 468;
-  for (const mode of TRAVEL_MODES) {
-    const active = state.mode === mode.id;
-    const label = mode.key + ' ' + mode.name.replace('Paper crane glider', 'Crane').replace('On foot', 'Foot');
-    ctx.font = '800 15px Georgia, serif';
-    const w = ctx.measureText(label).width + 24;
-    pill(ctx, px, y + 11, w, 33, active ? '#f2c230' : 'rgba(255,248,228,0.16)', 2);
-    ctx.fillStyle = active ? INK : '#e8dcc0';
+  const widths = TRAVEL.map((mode) => ctx.measureText(`${mode.key} ${mode.name}`).width + 26);
+  let x = (1280 - (widths.reduce((a, b) => a + b, 0) + 30)) / 2;
+  const y = 14;
+  TRAVEL.forEach((mode, i) => {
+    const label = `${mode.key} ${mode.name}`;
+    const w = widths[i];
+    const active = mode.id === activeMode;
+    ctx.fillStyle = active ? 'rgba(242,181,84,0.97)' : 'rgba(16,20,38,0.85)';
+    ctx.strokeStyle = 'rgba(242,181,84,0.75)';
+    ctx.lineWidth = 1.4;
+    ctx.beginPath();
+    ctx.roundRect(x, y, w, 32, 16);
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = active ? '#2a1e10' : '#f4ead2';
     ctx.textAlign = 'center';
-    ctx.fillText(label, px + w / 2, y + 28);
-    px += w + 9;
-  }
-  ctx.textAlign = 'right';
-  ctx.fillStyle = '#fff6e0';
-  ctx.font = '900 17px Georgia, serif';
-  const district = DISTRICTS[districtAt(state.player.x, state.player.y)].name;
-  ctx.fillText('✉ ' + state.purse + ' stamps · ' + state.done + ' delivered · ' + state.foldCount + ' folds', VIEW_W - 18, y + 20);
-  ctx.fillStyle = '#f2c230';
-  ctx.font = '700 14px Georgia, serif';
-  ctx.fillText(district + ' · ' + state.dayLabel, VIEW_W - 18, y + 41);
+    ctx.fillText(label, x + w / 2, y + 21);
+    x += w + 10;
+  });
+  ctx.restore();
 }
 
-export function drawBanner(ctx, state) {
-  if (!state.banner || state.time > state.bannerUntil) return;
-  let fontSize = 24;
-  ctx.font = '900 ' + fontSize + 'px Georgia, serif';
-  while (ctx.measureText(state.banner).width > 560 && fontSize > 15) {
-    fontSize -= 1;
-    ctx.font = '900 ' + fontSize + 'px Georgia, serif';
+export function drawTitleStrip(ctx, hint) {
+  ctx.save();
+  const grad = ctx.createLinearGradient(0, 800 - 68, 0, 800);
+  grad.addColorStop(0, 'rgba(13,16,32,0.92)');
+  grad.addColorStop(1, 'rgba(20,16,30,0.97)');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 800 - 68, 1280, 68);
+  ctx.fillStyle = '#f2b544';
+  ctx.fillRect(0, 800 - 68, 1280, 2.5);
+  ctx.textAlign = 'left';
+  ctx.fillStyle = '#ffd98a';
+  ctx.font = '900 42px Georgia, serif';
+  ctx.fillText(TITLE, 20, 800 - 18);
+  const titleW = ctx.measureText(TITLE).width;
+  // Counts big and high-contrast: gold numerals, white words
+  let cx = 38 + titleW;
+  const parts = [['14', ' giant towns · '], ['42', ' landmarks · '], ['28', ' hand-bridges · '], ['84', ' errands · '], ['4', ' ways to travel']];
+  for (const [num, word] of parts) {
+    ctx.fillStyle = '#ffc95e';
+    ctx.font = '900 27px Georgia, serif';
+    ctx.fillText(num, cx, 800 - 36);
+    cx += ctx.measureText(num).width;
+    ctx.fillStyle = '#ffffff';
+    ctx.font = '700 22px Georgia, serif';
+    ctx.fillText(word, cx, 800 - 36);
+    cx += ctx.measureText(word).width;
   }
-  const w = Math.min(612, ctx.measureText(state.banner).width + 52);
-  const x = (VIEW_W - w) / 2, y = 92;
-  pill(ctx, x, y, w, 52, 'rgba(192,57,43,0.97)', 3);
-  ctx.fillStyle = '#fff6e0';
-  ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-  ctx.fillText(state.banner, VIEW_W / 2, y + 27);
+  ctx.fillStyle = '#c3cde6';
+  ctx.font = '400 16px Georgia, serif';
+  ctx.fillText(hint, 38 + titleW, 800 - 12);
+  ctx.restore();
 }
 
-export function drawPrompt(ctx, state) {
-  if (!state.prompt) return;
-  ctx.font = '800 18px Georgia, serif';
-  const w = ctx.measureText(state.prompt).width + 44;
-  const x = (VIEW_W - w) / 2, y = VIEW_H - 116;
-  pill(ctx, x, y, w, 44, 'rgba(255,248,228,0.97)', 3);
-  ctx.fillStyle = INK;
-  ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-  ctx.fillText(state.prompt, VIEW_W / 2, y + 23);
+export function drawBanner(ctx, title, sub, small = false) {
+  ctx.save();
+  const w = small ? 560 : 584;
+  const h = small ? 62 : 104;
+  const x = (1280 - w) / 2;
+  const y = small ? 56 : 108;
+  panel(ctx, x, y, w, h, 'rgba(24,32,24,0.92)');
+  ctx.strokeStyle = '#7ae0c3';
+  ctx.lineWidth = 2.4;
+  ctx.beginPath(); ctx.roundRect(x, y, w, h, 14); ctx.stroke();
+  ctx.textAlign = 'center';
+  ctx.fillStyle = '#a9f0d4';
+  ctx.font = small ? '900 23px Georgia, serif' : '900 34px Georgia, serif';
+  ctx.fillText(title, 640, y + (small ? 27 : 46));
+  ctx.fillStyle = '#f4ead2';
+  ctx.font = small ? '400 16px Georgia, serif' : '400 20px Georgia, serif';
+  ctx.fillText(sub, 640, y + (small ? 50 : 80));
+  ctx.restore();
 }
 
-// Screen-space rects the HUD will cover, so world labels can be culled
-// instead of sliding underneath the task card, minimap, banner or prompt.
-export function hudOccluders(ctx, state) {
-  const rects = [
-    { x: 0, y: 0, w: VIEW_W, h: 76 },          // title strip
-    { x: 10, y: 82, w: 334, h: 144 },          // task card
-    { x: VIEW_W - 326, y: 82, w: 316, h: 222 }, // minimap
-    { x: 0, y: VIEW_H - 58, w: VIEW_W, h: 58 }, // bottom bar
-  ];
-  if (state.banner && state.time <= state.bannerUntil) {
-    let fontSize = 24;
-    ctx.font = '900 ' + fontSize + 'px Georgia, serif';
-    while (ctx.measureText(state.banner).width > 560 && fontSize > 15) {
-      fontSize -= 1;
-      ctx.font = '900 ' + fontSize + 'px Georgia, serif';
-    }
-    const w = Math.min(612, ctx.measureText(state.banner).width + 52);
-    rects.push({ x: (VIEW_W - w) / 2, y: 88, w, h: 60 });
-  }
-  if (state.prompt) {
-    ctx.font = '800 18px Georgia, serif';
-    const w = ctx.measureText(state.prompt).width + 44;
-    rects.push({ x: (VIEW_W - w) / 2, y: VIEW_H - 120, w, h: 52 });
-  }
-  return rects;
-}
-
-export function drawHud(ctx, state) {
-  drawTitleStrip(ctx);
-  drawTaskCard(ctx, state);
-  drawMinimap(ctx, state);
-  drawBanner(ctx, state);
-  drawPrompt(ctx, state);
-  drawBottomBar(ctx, state);
+export function drawToast(ctx, text) {
+  ctx.save();
+  ctx.font = '700 20px Georgia, serif';
+  const w = ctx.measureText(text).width + 44;
+  panel(ctx, (1280 - w) / 2, 800 - 68 - 112, w, 44);
+  ctx.fillStyle = '#f4ead2';
+  ctx.textAlign = 'center';
+  ctx.fillText(text, 640, 800 - 68 - 83);
+  ctx.restore();
 }

@@ -1,11 +1,35 @@
-// Four ways to travel the paper continent, keys 1-4. Each mode trades speed,
-// altitude and whether sealed crease walls can stop it.
-export const TRAVEL_MODES = [
-  { id: 'foot',   key: '1', name: 'On foot',          speed: 235, flies: false, blurb: 'Steady boots, red scarf flying' },
-  { id: 'crane',  key: '2', name: 'Paper crane glider', speed: 430, flies: true,  blurb: 'Soars over sealed creases' },
-  { id: 'cart',   key: '3', name: 'Ink cart',          speed: 350, flies: false, blurb: 'Fast wheels, splashes of ink' },
-  { id: 'wheel',  key: '4', name: 'Compass wheel',     speed: 315, flies: false, blurb: 'Rolls true north, needle spinning' },
+// Four ways to travel the plain of giants. Each has a real rule, checked by
+// canUse against where the courier currently stands.
+export const TRAVEL = [
+  {
+    id: 'foot', name: 'On foot', key: '1', speed: 260, flies: false,
+    rule: 'Walk the plain, the back-town streets and any open hand-bridge.',
+  },
+  {
+    id: 'glider', name: 'Sail-glider', key: '2', speed: 430, flies: true,
+    rule: 'Launch from a giant shoulder or back-town roof; you sink as you fly.',
+  },
+  {
+    id: 'cart', name: 'Arm-rail cart', key: '3', speed: 560, flies: false,
+    rule: 'Runs the rail along a clasped arm: only on an open hand-bridge.',
+  },
+  {
+    id: 'balloon', name: 'Balloon', key: '4', speed: 330, flies: true,
+    rule: 'A small hot-air balloon: slow, steady, climbs anywhere.',
+  },
 ];
-export function travelMode(id) {
-  return TRAVEL_MODES.find((m) => m.id === id) || TRAVEL_MODES[0];
+
+// place: { zone: 'ground'|'town'|'shoulder'|'bridge', height: number }
+export function canUse(modeId, place) {
+  switch (modeId) {
+    case 'foot': return true;
+    case 'glider': return place.zone === 'shoulder' || place.zone === 'town' || place.height > 220;
+    case 'cart': return place.zone === 'bridge';
+    case 'balloon': return true;
+    default: return false;
+  }
+}
+
+export function travelByKey(key) {
+  return TRAVEL.find((t) => t.key === key) ?? null;
 }
